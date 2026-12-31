@@ -1,0 +1,410 @@
+import AppKit
+import CoreGraphics
+import DockMeoCore
+import QuartzCore
+
+@MainActor
+final class OverlayInteractiveView: NSView {
+    var onPetCat: (() -> Void)?
+    var onContextMenu: ((NSEvent) -> Void)?
+    var currentHitRectLocal: CGRect = .zero
+
+    override var isFlipped: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        if currentHitRectLocal.contains(local) {
+            return self
+        }
+        return nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onPetCat?()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        if currentHitRectLocal.insetBy(dx: -8, dy: -8).contains(local) {
+            onPetCat?()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onContextMenu?(event)
+    }
+}
+
+@MainActor
+final class DesktopOverlayPanel: NSPanel {
+    let displayID: UInt32
+    let overlayView: OverlayInteractiveView
+    let rootLayer: CALayer
+    let debugGreenLayer: CAShapeLayer
+    let debugHeadroomLayer: CAShapeLayer
+    let debugBlockedLayer: CAShapeLayer
+    let debugTrafficLayer: CAShapeLayer
+    let trajectoryLayer: CAShapeLayer
+    let landingCueLayer: CAShapeLayer
+    let fireflyHaloLayer: CAShapeLayer
+    let fireflyCoreLayer: CAShapeLayer
+    let catLayer: CALayer
+
+    private var particleLayers: [UInt64: CALayer] = [:]
+    private var displayMetrics: DisplayMetrics
+    private var primaryScreenHeight: CGFloat
+    private var lastDebugPerchSnapshot: PerchSnapshot?
+    private var lastDebugVisible: Bool?
+    private var lastSpriteKey: String?
+
+    init(display: DisplayMetrics, primaryScreenHeight: CGFloat) {
+        self.displayID = display.id
+        self.displayMetrics = display
+        self.primaryScreenHeight = primaryScreenHeight
+
+        self.overlayView = OverlayInteractiveView(frame: NSRect(origin: .zero, size: display.appKitFrame.size))
+        self.rootLayer = CALayer()
+        self.debugGreenLayer = CAShapeLayer()
+        self.debugHeadroomLayer = CAShapeLayer()
+        self.debugBlockedLayer = CAShapeLayer()
+        self.debugTrafficLayer = CAShapeLayer()
+        self.trajectoryLayer = CAShapeLayer()
+        self.landingCueLayer = CAShapeLayer()
+        self.fireflyHaloLayer = CAShapeLayer()
+        self.fireflyCoreLayer = CAShapeLayer()
+        self.catLayer = CALayer()
+
+        super.init(
+            contentRect: display.appKitFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+
+        isFloatingPanel = true
+        hidesOnDeactivate = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        level = .statusBar
+        ignoresMouseEvents = true
+        isMovable = false
+        isReleasedWhenClosed = false
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+
+        overlayView.wantsLayer = true
+        overlayView.layer = rootLayer
+        overlayView.autoresizingMask = [.width, .height]
+        contentView = overlayView
+
+        rootLayer.backgroundColor = CGColor.clear
+        rootLayer.contentsScale = display.backingScaleFactor
+        configureLayers()
+    }
+
+    private func configureLayers() {
+        debugHeadroomLayer.fillColor = NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 0.08).cgColor
+        debugHeadroomLayer.strokeColor = NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 0.28).cgColor
+        debugHeadroomLayer.lineWidth = 1.0
+
+        debugBlockedLayer.fillColor = NSColor(srgbRed: 0.97, green: 0.44, blue: 0.44, alpha: 0.24).cgColor
+        debugBlockedLayer.strokeColor = NSColor(srgbRed: 0.97, green: 0.44, blue: 0.44, alpha: 0.72).cgColor
+        debugBlockedLayer.lineWidth = 1.2
+        debugBlockedLayer.lineDashPattern = [4, 3]
+
+        debugTrafficLayer.strokeColor = NSColor(srgbRed: 0.98, green: 0.75, blue: 0.14, alpha: 0.65).cgColor
+        debugTrafficLayer.fillColor = nil
+        debugTrafficLayer.lineWidth = 2.0
+        debugTrafficLayer.lineDashPattern = [3, 3]
+
+        debugGreenLayer.strokeColor = NSColor(srgbRed: 0.29, green: 0.87, blue: 0.50, alpha: 0.95).cgColor
+        debugGreenLayer.fillColor = nil
+        debugGreenLayer.lineWidth = 3.0
+        debugGreenLayer.lineCap = .round
+
+        trajectoryLayer.strokeColor = NSColor(srgbRed: 1.0, green: 0.94, blue: 0.84, alpha: 0.70).cgColor
+        trajectoryLayer.fillColor = nil
+        trajectoryLayer.lineWidth = 2.0
+        trajectoryLayer.lineDashPattern = [4, 5]
+
+        landingCueLayer.fillColor = NSColor(srgbRed: 0.99, green: 0.88, blue: 0.28, alpha: 0.22).cgColor
+        landingCueLayer.strokeColor = NSColor(srgbRed: 0.99, green: 0.88, blue: 0.28, alpha: 0.88).cgColor
+        landingCueLayer.lineWidth = 1.6
+
+        fireflyHaloLayer.fillColor = NSColor(srgbRed: 0.99, green: 0.88, blue: 0.28, alpha: 0.35).cgColor
+        fireflyHaloLayer.isHidden = true
+        fireflyCoreLayer.fillColor = NSColor(srgbRed: 1.0, green: 0.99, blue: 0.92, alpha: 1.0).cgColor
+        fireflyCoreLayer.isHidden = true
+
+        catLayer.contentsGravity = .resizeAspect
+        catLayer.isHidden = true
+
+        rootLayer.addSublayer(debugHeadroomLayer)
+        rootLayer.addSublayer(debugBlockedLayer)
+        rootLayer.addSublayer(debugTrafficLayer)
+        rootLayer.addSublayer(debugGreenLayer)
+        rootLayer.addSublayer(trajectoryLayer)
+        rootLayer.addSublayer(landingCueLayer)
+        rootLayer.addSublayer(fireflyHaloLayer)
+        rootLayer.addSublayer(fireflyCoreLayer)
+        rootLayer.addSublayer(catLayer)
+    }
+
+    func updateDisplay(_ display: DisplayMetrics, primaryScreenHeight: CGFloat) {
+        self.displayMetrics = display
+        self.primaryScreenHeight = primaryScreenHeight
+        if frame != display.appKitFrame {
+            setFrame(display.appKitFrame, display: false)
+        }
+        rootLayer.contentsScale = display.backingScaleFactor
+    }
+
+    func hitRectInGlobalAppKit(displayID catDisplayID: UInt32, position: CGPoint, state: CatActivityState, size: CatSize) -> CGRect {
+        guard catDisplayID == displayID, state != .tuckedOffscreen else {
+            return .zero
+        }
+        let converter = CoordinateConverter(primaryScreenHeight: primaryScreenHeight)
+        let local = converter.quartzToDisplayLocal(point: position, in: displayMetrics)
+        let box = size.hitBoxSize
+        let localRect = CGRect(
+            x: local.x - box.width * 0.5,
+            y: local.y,
+            width: box.width,
+            height: box.height
+        )
+        overlayView.currentHitRectLocal = localRect
+        return localRect.offsetBy(dx: displayMetrics.appKitFrame.minX, dy: displayMetrics.appKitFrame.minY)
+    }
+
+    func render(
+        catSnapshot: CatSnapshot,
+        perchSnapshot: PerchSnapshot,
+        breed: CatBreed,
+        size: CatSize,
+        showDebug: Bool,
+        isHiddenByUser: Bool,
+        reduceMotion: Bool
+    ) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        let converter = CoordinateConverter(primaryScreenHeight: primaryScreenHeight)
+        let scale = displayMetrics.backingScaleFactor
+
+        updateDebugLayers(perchSnapshot: perchSnapshot, converter: converter, showDebug: showDebug && !isHiddenByUser, catHeight: size.catHeight)
+
+        guard !isHiddenByUser, catSnapshot.displayID == displayID, catSnapshot.state != .tuckedOffscreen else {
+            catLayer.isHidden = true
+            trajectoryLayer.isHidden = true
+            landingCueLayer.isHidden = true
+            fireflyHaloLayer.isHidden = true
+            fireflyCoreLayer.isHidden = true
+            overlayView.currentHitRectLocal = .zero
+            clearUnusedParticles(keep: [])
+            return
+        }
+
+        // Trajectory cue
+        if let traj = catSnapshot.jumpTrajectory, case .jump(let phase) = catSnapshot.state, phase != .land, !reduceMotion {
+            let arcPath = CGMutablePath()
+            for i in 0...20 {
+                let t = Double(i) / 20.0
+                let pt = converter.quartzToDisplayLocal(point: traj.point(at: t), in: displayMetrics)
+                let adjusted = CGPoint(x: pt.x, y: pt.y + 10)
+                if i == 0 { arcPath.move(to: adjusted) } else { arcPath.addLine(to: adjusted) }
+            }
+            trajectoryLayer.path = arcPath
+            trajectoryLayer.isHidden = false
+
+            let dest = converter.quartzToDisplayLocal(point: traj.to, in: displayMetrics)
+            landingCueLayer.path = CGPath(ellipseIn: CGRect(x: dest.x - 11, y: dest.y - 3.8, width: 22, height: 7.6), transform: nil)
+            landingCueLayer.isHidden = false
+        } else {
+            trajectoryLayer.isHidden = true
+            landingCueLayer.isHidden = true
+        }
+
+        // Firefly
+        if catSnapshot.firefly.isActive && catSnapshot.firefly.displayID == displayID {
+            let fp = converter.quartzToDisplayLocal(point: CGPoint(x: catSnapshot.firefly.x, y: catSnapshot.firefly.y), in: displayMetrics)
+            let pulse = CGFloat(0.75 + 0.25 * sin(catSnapshot.firefly.phase * 2.2))
+            let hr = 12 * pulse
+            fireflyHaloLayer.path = CGPath(ellipseIn: CGRect(x: fp.x - hr, y: fp.y - hr, width: hr * 2, height: hr * 2), transform: nil)
+            fireflyCoreLayer.path = CGPath(ellipseIn: CGRect(x: fp.x - 2.8, y: fp.y - 2.8, width: 5.6, height: 5.6), transform: nil)
+            fireflyHaloLayer.isHidden = false
+            fireflyCoreLayer.isHidden = false
+        } else {
+            fireflyHaloLayer.isHidden = true
+            fireflyCoreLayer.isHidden = true
+        }
+
+        // Cat sprite
+        let clip = MochiClipKind.clip(for: catSnapshot.state)
+        let spriteKey = "\(breed.rawValue):\(size.rawValue):\(Int(scale)):\(clip.rawValue):\(catSnapshot.frameIndex)"
+        if spriteKey != lastSpriteKey {
+            lastSpriteKey = spriteKey
+            catLayer.contents = MochiSpriteAtlas.shared.image(
+                breed: breed,
+                size: size,
+                scale: scale,
+                clip: clip,
+                frameIndex: catSnapshot.frameIndex
+            )
+            catLayer.contentsScale = scale
+        }
+        let localPos = converter.quartzToDisplayLocal(point: catSnapshot.position, in: displayMetrics)
+        let spriteSize = MochiSpriteAtlas.logicalSpriteSize(for: size)
+        let baselineFromBottom = MochiSpriteAtlas.logicalBaselineFromBottom(for: size)
+        let anchorY = baselineFromBottom / spriteSize.height
+
+        catLayer.bounds = CGRect(origin: .zero, size: spriteSize)
+        catLayer.anchorPoint = CGPoint(x: 0.5, y: anchorY)
+        catLayer.position = localPos
+        catLayer.isHidden = false
+
+        var transform = CATransform3DIdentity
+        if !reduceMotion {
+            transform = CATransform3DRotate(transform, -catSnapshot.rotation, 0, 0, 1)
+        }
+        let sx = catSnapshot.facing * (reduceMotion ? 1.0 : catSnapshot.squashX)
+        let sy = reduceMotion ? 1.0 : catSnapshot.squashY
+        transform = CATransform3DScale(transform, sx, sy, 1.0)
+        catLayer.transform = transform
+
+        // Hit-box strictly around cat body above baselineY
+        let box = size.hitBoxSize
+        overlayView.currentHitRectLocal = CGRect(
+            x: localPos.x - box.width * 0.5,
+            y: localPos.y,
+            width: box.width,
+            height: box.height
+        )
+
+        // Particles
+        var keepIDs = Set<UInt64>()
+        for particle in catSnapshot.particles {
+            keepIDs.insert(particle.id)
+            let layer = particleLayers[particle.id] ?? makeParticleLayer(for: particle)
+            let pLocal = converter.quartzToDisplayLocal(point: CGPoint(x: particle.x, y: particle.y), in: displayMetrics)
+            let progress = particle.age / max(0.01, particle.lifetime)
+            let alpha = Float(max(0, min(1, 1.0 - progress)))
+            layer.position = pLocal
+            layer.opacity = alpha
+            if layer.superlayer == nil {
+                rootLayer.addSublayer(layer)
+                particleLayers[particle.id] = layer
+            }
+        }
+        clearUnusedParticles(keep: keepIDs)
+    }
+
+    private func makeParticleLayer(for item: ParticleItem) -> CALayer {
+        let size = max(12, item.size * 2.4)
+        let layer = CALayer()
+        layer.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        layer.contentsScale = displayMetrics.backingScaleFactor
+
+        let px = Int((size * displayMetrics.backingScaleFactor).rounded())
+        if px > 0, let ctx = CGContext(
+            data: nil,
+            width: px,
+            height: px,
+            bitsPerComponent: 8,
+            bytesPerRow: px * 4,
+            space: MochiVectorGouacheBrush.makeColorSpace(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) {
+            ctx.translateBy(x: 0, y: CGFloat(px))
+            ctx.scaleBy(x: displayMetrics.backingScaleFactor, y: -displayMetrics.backingScaleFactor)
+            let c = CGPoint(x: size * 0.5, y: size * 0.5)
+            switch item.kind {
+            case .z:
+                MochiVectorGouacheBrush.drawLetterZ(in: ctx, origin: c, size: item.size, alpha: 1.0)
+            case .heart:
+                MochiVectorGouacheBrush.drawHeart(in: ctx, center: c, size: item.size, alpha: 1.0)
+            case .sparkle:
+                MochiVectorGouacheBrush.drawSparkle(in: ctx, center: c, radius: item.size)
+            case .dust:
+                MochiVectorGouacheBrush.drawDustPuff(in: ctx, center: CGPoint(x: c.x, y: c.y + item.size * 0.35), size: item.size * 1.4, flipX: 1)
+            case .alert:
+                MochiVectorGouacheBrush.drawAlertPill(in: ctx, center: c, scale: 0.95)
+            }
+            layer.contents = ctx.makeImage()
+        }
+        return layer
+    }
+
+    private func clearUnusedParticles(keep: Set<UInt64>) {
+        for (id, layer) in particleLayers where !keep.contains(id) {
+            layer.removeFromSuperlayer()
+            particleLayers.removeValue(forKey: id)
+        }
+    }
+
+    private func updateDebugLayers(
+        perchSnapshot: PerchSnapshot,
+        converter: CoordinateConverter,
+        showDebug: Bool,
+        catHeight: CGFloat
+    ) {
+        if lastDebugVisible == showDebug && lastDebugPerchSnapshot == perchSnapshot {
+            return
+        }
+        lastDebugVisible = showDebug
+        lastDebugPerchSnapshot = perchSnapshot
+
+        guard showDebug else {
+            debugGreenLayer.isHidden = true
+            debugHeadroomLayer.isHidden = true
+            debugBlockedLayer.isHidden = true
+            debugTrafficLayer.isHidden = true
+            return
+        }
+
+        let greenPath = CGMutablePath()
+        let headroomPath = CGMutablePath()
+        for p in perchSnapshot.allPerches where p.displayID == displayID {
+            let p1 = converter.quartzToDisplayLocal(point: CGPoint(x: p.x1, y: p.y), in: displayMetrics)
+            let p2 = converter.quartzToDisplayLocal(point: CGPoint(x: p.x2, y: p.y), in: displayMetrics)
+            greenPath.move(to: p1)
+            greenPath.addLine(to: p2)
+            if p.kind != .dockBottom {
+                headroomPath.addRoundedRect(
+                    in: CGRect(x: p1.x, y: p1.y, width: max(0, p2.x - p1.x), height: catHeight * 0.78),
+                    cornerWidth: 4,
+                    cornerHeight: 4
+                )
+            }
+        }
+
+        let blockedPath = CGMutablePath()
+        for b in perchSnapshot.blockedSpans where b.displayID == displayID && b.x2 > b.x1 + 2 {
+            let p1 = converter.quartzToDisplayLocal(point: CGPoint(x: b.x1, y: b.y), in: displayMetrics)
+            let p2 = converter.quartzToDisplayLocal(point: CGPoint(x: b.x2, y: b.y), in: displayMetrics)
+            blockedPath.addRoundedRect(
+                in: CGRect(x: p1.x, y: p1.y - 2, width: max(0, p2.x - p1.x), height: 5),
+                cornerWidth: 2.5,
+                cornerHeight: 2.5
+            )
+        }
+
+        let trafficPath = CGMutablePath()
+        for t in perchSnapshot.trafficLights where t.displayID == displayID {
+            let p1 = converter.quartzToDisplayLocal(point: CGPoint(x: t.x1, y: t.y), in: displayMetrics)
+            let p2 = converter.quartzToDisplayLocal(point: CGPoint(x: t.x2, y: t.y), in: displayMetrics)
+            trafficPath.move(to: CGPoint(x: p1.x, y: p1.y + 1))
+            trafficPath.addLine(to: CGPoint(x: p2.x, y: p2.y + 1))
+        }
+
+        debugGreenLayer.path = greenPath
+        debugHeadroomLayer.path = headroomPath
+        debugBlockedLayer.path = blockedPath
+        debugTrafficLayer.path = trafficPath
+
+        debugGreenLayer.isHidden = false
+        debugHeadroomLayer.isHidden = false
+        debugBlockedLayer.isHidden = false
+        debugTrafficLayer.isHidden = false
+    }
+}
