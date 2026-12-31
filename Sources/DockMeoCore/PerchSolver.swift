@@ -5,9 +5,14 @@ public struct PerchSolver: Sendable {
     public static let trafficLightReserveWidth: CGFloat = 78.0
     public static let windowBaseLeftInset: CGFloat = 80.0
     public static let windowBaseRightInset: CGFloat = 16.0
+    public static let menuBarWindowLeftInset: CGFloat = 12.0
     public static let windowBlockerPad: CGFloat = 14.0
     public static let dockBlockerPad: CGFloat = 12.0
     public static let menuBarSafetyGap: CGFloat = 2.0
+    public static let menuBarNotchPad: CGFloat = 8.0
+    public static let menuBarStatusPad: CGFloat = 8.0
+    public static let menuBarClockMinReserve: CGFloat = 110.0
+    public static let frontOccluderDepthBelowTop: CGFloat = 18.0
     public static let bottomEdgeSafetyGap: CGFloat = 8.0
     public static let headroomToleranceDown: CGFloat = 4.0
 
@@ -65,7 +70,10 @@ public struct PerchSolver: Sendable {
         displays: [DisplayMetrics],
         dockState: DockState?,
         windows: [WindowInfo],
-        catSize: CatSize = .medium
+        catSize: CatSize = .medium,
+        rawWindows: [RawWindowDictionary] = [],
+        frontmostAppName: String? = nil,
+        ownPID: Int32 = getpid()
     ) -> PerchSnapshot {
         guard !displays.isEmpty else {
             return PerchSnapshot(
@@ -192,6 +200,12 @@ public struct PerchSolver: Sendable {
             }
         }
 
+        // Precompute layer-25 status icon bounds per display once.
+        var statusItemsByDisplay: [UInt32: [CGRect]] = [:]
+        for d in displays {
+            statusItemsByDisplay[d.id] = DockDetector.filterStatusItemWindows(from: rawWindows, on: d, ownPID: ownPID)
+        }
+
         for wi in windows {
             let wf = wi.quartzFrame
             guard let display = containingDisplay(for: wf, in: displays) else { continue }
@@ -205,11 +219,15 @@ public struct PerchSolver: Sendable {
                 )
             }
 
-            let baseStart = max(display.quartzFrame.minX, wf.minX + windowBaseLeftInset)
+            // P0-2: Relative to display.quartzFrame.minY so negative-Y secondary displays work identically!
+            let minEligibleY = max(display.quartzFrame.minY + 26.0, display.menuBarBottomQuartz - 1.0)
+            let inMenuBarBand = (y - catHeight) < (display.menuBarBottomQuartz + menuBarSafetyGap)
+            let leftInset = inMenuBarBand ? menuBarWindowLeftInset : windowBaseLeftInset
+            let baseStart = max(display.quartzFrame.minX, wf.minX + leftInset)
             let baseEnd = min(display.quartzFrame.maxX, wf.maxX - windowBaseRightInset)
             guard baseEnd > baseStart else { continue }
 
-            if y - catHeight < display.menuBarBottomQuartz + menuBarSafetyGap {
+            if y < minEligibleY {
                 blockedSpans.append(BlockedSpan(displayID: display.id, y: y, x1: baseStart, x2: baseEnd, reason: .menuBar))
                 continue
             }
@@ -219,10 +237,59 @@ public struct PerchSolver: Sendable {
             }
 
             var blockers: [(CGFloat, CGFloat)] = []
-            for wj in windows where wj.id != wi.id {
+
+            // P1: Front-occluder-only z-order subtraction (wj.zIndex < wi.zIndex overlapping [y - catHeight, y + 18]).
+            for wj in windows where wj.id != wi.id && wj.zIndex < wi.zIndex {
                 let of = wj.quartzFrame
-                if of.maxY >= y - catHeight && of.minY <= y + headroomToleranceDown {
-                    blockers.append((of.minX - windowBlockerPad, of.maxX + windowBlockerPad))
+                if of.maxY >= y - catHeight && of.minY <= y + frontOccluderDepthBelowTop {
+                    let b1 = of.minX - windowBlockerPad
+                    let b2 = of.maxX + windowBlockerPad
+                    blockers.append((b1, b2))
+                    let c1 = max(baseStart, b1)
+                    let c2 = min(baseEnd, b2)
+                    if c2 > c1 {
+                        blockedSpans.append(BlockedSpan(displayID: display.id, y: y, x1: c1, x2: c2, reason: .occluded))
+                    }
+                }
+            }
+
+            // Subtract 3 Menu Bar 1D blockers whenever the cat's head enters the System Menu Bar band.
+            if inMenuBarBand {
+                // 1. Left App Menus (dynamic width clamped inside auxL.maxX when notched).
+                let leftMenuWidth = DockDetector.leftAppMenuReserveWidth(frontmostAppName: frontmostAppName, display: display)
+                let leftBlock = (display.quartzFrame.minX, display.quartzFrame.minX + leftMenuWidth)
+                blockers.append(leftBlock)
+                let lc1 = max(baseStart, leftBlock.0)
+                let lc2 = min(baseEnd, leftBlock.1)
+                if lc2 > lc1 {
+                    blockedSpans.append(BlockedSpan(displayID: display.id, y: y, x1: lc1, x2: lc2, reason: .appMenu))
+                }
+
+                // 2. Hardware Camera Notch (omitted cleanly on non-notched displays).
+                if let notch = display.notchQuartzSpan {
+                    let notchBlock = (notch.lowerBound - menuBarNotchPad, notch.upperBound + menuBarNotchPad)
+                    blockers.append(notchBlock)
+                    let nc1 = max(baseStart, notchBlock.0)
+                    let nc2 = min(baseEnd, notchBlock.1)
+                    if nc2 > nc1 {
+                        blockedSpans.append(BlockedSpan(displayID: display.id, y: y, x1: nc1, x2: nc2, reason: .notch))
+                    }
+                }
+
+                // 3. Right layer-25 Status Bar Icons unioned with trailing clock/control reserve.
+                var statusSpans: [(CGFloat, CGFloat)] = [
+                    (display.quartzFrame.maxX - menuBarClockMinReserve, display.quartzFrame.maxX)
+                ]
+                for rect in statusItemsByDisplay[display.id] ?? [] {
+                    statusSpans.append((rect.minX - menuBarStatusPad, rect.maxX + menuBarStatusPad))
+                }
+                for sb in statusSpans {
+                    blockers.append(sb)
+                    let sc1 = max(baseStart, sb.0)
+                    let sc2 = min(baseEnd, sb.1)
+                    if sc2 > sc1 {
+                        blockedSpans.append(BlockedSpan(displayID: display.id, y: y, x1: sc1, x2: sc2, reason: .statusIcon))
+                    }
                 }
             }
 
@@ -231,7 +298,14 @@ public struct PerchSolver: Sendable {
                dock.displayID == display.id {
                 let df = dock.quartzPillRect
                 if df.maxY >= y - catHeight && df.minY <= y + headroomToleranceDown {
-                    blockers.append((df.minX - dockBlockerPad, df.maxX + dockBlockerPad))
+                    let b1 = df.minX - dockBlockerPad
+                    let b2 = df.maxX + dockBlockerPad
+                    blockers.append((b1, b2))
+                    let c1 = max(baseStart, b1)
+                    let c2 = min(baseEnd, b2)
+                    if c2 > c1 {
+                        blockedSpans.append(BlockedSpan(displayID: display.id, y: y, x1: c1, x2: c2, reason: .dockOverlap))
+                    }
                 }
             }
 
@@ -247,19 +321,12 @@ public struct PerchSolver: Sendable {
                             y: y,
                             x1: s1,
                             x2: s2,
-                            windowOriginX: wf.minX
+                            windowOriginX: wf.minX,
+                            isMenuBarSafePocket: inMenuBarBand
                         )
                     )
                 } else if s2 - s1 > 3.0 {
                     blockedSpans.append(BlockedSpan(displayID: display.id, y: y, x1: s1, x2: s2, reason: .narrow))
-                }
-            }
-
-            for (b1, b2) in blockers {
-                let c1 = max(baseStart, b1)
-                let c2 = min(baseEnd, b2)
-                if c2 > c1 {
-                    blockedSpans.append(BlockedSpan(displayID: display.id, y: y, x1: c1, x2: c2, reason: .occluded))
                 }
             }
         }

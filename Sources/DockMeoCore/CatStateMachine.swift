@@ -2,6 +2,9 @@ import CoreGraphics
 import Foundation
 
 public final class CatStateMachine: @unchecked Sendable {
+    public static let tapDecayDuration: Double = 3.8
+    public static let wakeTapThreshold: Int = 3
+
     public private(set) var displayID: UInt32 = 0
     public private(set) var position: CGPoint = .zero
     public private(set) var facing: CGFloat = 1
@@ -23,18 +26,25 @@ public final class CatStateMachine: @unchecked Sendable {
     public private(set) var previewMode: AnimationPreviewMode = .auto
     public private(set) var reduceMotion: Bool = false
     public private(set) var catSize: CatSize = .medium
-    public private(set) var nextSleepPose: SleepPose = .curled
+    public private(set) var nextSleepPose: SleepPose = .loaf
     public private(set) var lastWindowID: UInt32?
     public private(set) var lastValidPerch: Perch?
     public private(set) var jumpTrajectory: JumpTrajectory?
     public private(set) var firefly = FireflyState()
     public private(set) var particles: [ParticleItem] = []
 
+    public private(set) var tapCount: Int = 0
+    public private(set) var tapDecayTimer: Double = 0
+    public private(set) var speechBubble: SpeechBubbleState?
+    public private(set) var pendingTransitions: [CatTransitionStep] = []
+
+    private var activeSleepPose: SleepPose = .loaf
     private var blinkTimer: Double = 2.6
     private var earTwitchTimer: Double = 2.4
     private var zSpawnTimer: Double = 0.25
     private var heartSpawnTimer: Double = 0.05
     private var sparkleSpawnTimer: Double = 1.15
+    private var strokeCooldown: Double = 0
     private var nextParticleID: UInt64 = 1
     private var targetX: CGFloat = 0
     private var afterArrive: AfterArriveAction?
@@ -44,7 +54,7 @@ public final class CatStateMachine: @unchecked Sendable {
     private var patrolStepCount: Int = 0
     private var currentSeed: UInt64
 
-    private enum AfterArriveAction {
+    public enum AfterArriveAction: Equatable, Sendable {
         case patrol
         case walkHere
         case sit
@@ -77,22 +87,14 @@ public final class CatStateMachine: @unchecked Sendable {
             if case .jump = state {
                 afterArrive = .sit
             } else if ensureValidAnchorOrJump(snapshot: snapshot, afterArrive: .sit) {
-                state = .sit
-                stateTime = 0
-                stateDuration = 999
-                statusCaption = "Ngồi vẫy đuôi ngoan ngoãn"
+                enqueue(CatPostureGraph.planTransition(from: state, toGoal: .sit), afterArrive: .sit)
             }
         case .groom:
             firefly.isActive = false
             if case .jump = state {
                 afterArrive = .groom
             } else if ensureValidAnchorOrJump(snapshot: snapshot, afterArrive: .groom) {
-                state = .groom
-                stateTime = 0
-                stateDuration = 999
-                groomPhase = 0
-                sparkleSpawnTimer = 0.9
-                statusCaption = "Đang liếm lông & rửa mặt sạch sẽ"
+                enqueue(CatPostureGraph.planTransition(from: state, toGoal: .groom), afterArrive: .groom)
             }
         case .jump:
             firefly.isActive = false
@@ -113,7 +115,7 @@ public final class CatStateMachine: @unchecked Sendable {
             return jumpToWindowSleepSpot(snapshot: snapshot)
         }
         let isBottom = dockPerch.kind == .dockBottom
-        return beginJump(to: dockPerch, afterArrive: isBottom ? .patrol : .sleep(nil), customTargetX: nil)
+        return planJump(to: dockPerch, afterArrive: isBottom ? .patrol : .sleep(nil), customTargetX: nil, isEmergency: false)
     }
 
     @discardableResult
@@ -131,12 +133,80 @@ public final class CatStateMachine: @unchecked Sendable {
             statusCaption = "Đang nghỉ chờ chỗ trống..."
             return false
         }
-        return beginJump(to: wp, afterArrive: .sleep(nil), customTargetX: nil)
+        return planJump(to: wp, afterArrive: .sleep(nil), customTargetX: nil, isEmergency: false)
     }
 
-    public func pet() {
+    @discardableResult
+    public func jumpToMenuBarPocket(snapshot: PerchSnapshot) -> Bool {
+        firefly.isActive = false
+        guard let pocket = snapshot.windowPerches
+            .filter({ $0.isMenuBarSafePocket })
+            .max(by: { $0.width < $1.width })
+        else {
+            return jumpToWindowSleepSpot(snapshot: snapshot)
+        }
+        return planJump(to: pocket, afterArrive: .sleep(.loaf), customTargetX: pocket.centerX, isEmergency: false)
+    }
+
+    /// Discrete mouseDown handler — implements 3-Tap Drowsy Wake when asleep!
+    public func onTapCat() {
         guard state != .tuckedOffscreen else { return }
         if case .jump = state { return }
+
+        if CatPostureGraph.isAsleep(state) {
+            tapCount = min(Self.wakeTapThreshold, tapCount + 1)
+            tapDecayTimer = Self.tapDecayDuration
+            pendingTransitions.removeAll()
+
+            switch tapCount {
+            case 1:
+                state = .sleepTap1EarTwitch
+                stateTime = 0
+                stateDuration = 0.85
+                earTwitchAmount = 1.0
+                showBubble("ưm...", lifetime: 1.55)
+                statusCaption = "Đang ngủ say (1/3 tap — rung tai)..."
+            case 2:
+                state = .sleepTap2PawOverNose
+                stateTime = 0
+                stateDuration = 0.95
+                showBubble("5p nữa...", lifetime: 1.65)
+                statusCaption = "Vẫn ngái ngủ (2/3 tap — che mũi)..."
+            default:
+                tapCount = 0
+                tapDecayTimer = 0
+                showBubble("Oáp!", lifetime: 1.35)
+                statusCaption = "3/3 tap! Ngáp vươn vai thức dậy!"
+                pendingTransitions = [.wakeStretchToSit, .petted, .sit]
+                advancePendingTransition()
+            }
+            return
+        }
+
+        if state == .wakeStretchToSit || state == .wakeStartleUp {
+            return
+        }
+
+        triggerPetted()
+    }
+
+    /// Continuous mouseDragged handler — active ONLY when already awake!
+    public func onStrokeCat() {
+        guard state != .tuckedOffscreen else { return }
+        guard !CatPostureGraph.isAsleep(state) else { return }
+        if case .jump = state { return }
+        guard state != .wakeStretchToSit && state != .wakeStartleUp else { return }
+        guard strokeCooldown <= 0 else { return }
+        strokeCooldown = 0.45
+        triggerPetted()
+    }
+
+    /// Convenience alias for menu actions / existing callers.
+    public func pet() {
+        onTapCat()
+    }
+
+    private func triggerPetted() {
         if state != .petted {
             prePetState = state
         }
@@ -170,6 +240,9 @@ public final class CatStateMachine: @unchecked Sendable {
         anchorKind = perch.kind
         anchoredWindowID = perch.windowID
         lastValidPerch = perch
+        pendingTransitions.removeAll()
+        tapCount = 0
+        tapDecayTimer = 0
         if let originX = perch.windowOriginX, perch.windowID != nil {
             winOffsetX = startX - originX
         }
@@ -181,16 +254,26 @@ public final class CatStateMachine: @unchecked Sendable {
             facing = targetX >= position.x ? 1 : -1
             statusCaption = "Đang đi dạo lon ton trên Dock"
         } else {
-            enterSleep(on: perch, forcedPose: nextSleepPose)
+            enterSleepImmediate(on: perch, forcedPose: nextSleepPose)
         }
     }
 
     public func step(dt rawDT: Double, snapshot: PerchSnapshot, windows: [WindowInfo]) {
         let dt = min(0.05, max(0.001, rawDT))
         globalTime += dt
+        if strokeCooldown > 0 { strokeCooldown = max(0, strokeCooldown - dt) }
 
         updateBlinkAndEarTwitch(dt: dt)
         updateParticles(dt: dt)
+        updateSpeechBubble(dt: dt)
+
+        if tapDecayTimer > 0 {
+            tapDecayTimer -= dt
+            if tapDecayTimer <= 0 {
+                tapDecayTimer = 0
+                tapCount = 0
+            }
+        }
 
         if firefly.isActive {
             firefly.elapsed += dt
@@ -211,7 +294,7 @@ public final class CatStateMachine: @unchecked Sendable {
             // Skip anchor loss checks mid-flight.
         } else {
             updateWindowAnchor(windows: windows)
-            if state != .startled {
+            if state != .startled && state != .wakeStartleUp {
                 if let valid = findContainingPerch(snapshot: snapshot) {
                     lastValidPerch = valid
                     displayID = valid.displayID
@@ -231,7 +314,7 @@ public final class CatStateMachine: @unchecked Sendable {
                         excludeWindowID: anchoredWindowID
                     )
                     triggerStartled(
-                        reason: "Ui! Chỗ nằm bị che hoặc chạm Menu Bar — né nhanh!",
+                        reason: "Ui! Chỗ nằm bị che — né nhanh!",
                         escapePerch: escape
                     )
                 }
@@ -254,13 +337,106 @@ public final class CatStateMachine: @unchecked Sendable {
                 let dest = postStartlePerch ?? chooseNearestPerch(snapshot: snapshot, preferDock: false, excludeWindowID: anchoredWindowID)
                 postStartlePerch = nil
                 if let dest {
-                    _ = beginJump(to: dest, afterArrive: dest.kind == .dockBottom ? .patrol : .sleep(nil), customTargetX: nil)
+                    _ = planJump(
+                        to: dest,
+                        afterArrive: dest.kind == .dockBottom ? .patrol : .sleep(nil),
+                        customTargetX: nil,
+                        isEmergency: true
+                    )
                 } else {
                     state = .tuckedOffscreen
                     anchorKind = nil
                     anchoredWindowID = nil
                     lastValidPerch = nil
                     statusCaption = "Tạm ẩn — chưa còn rìa trống nào an toàn"
+                }
+            }
+
+        case .wakeStartleUp:
+            if !reduceMotion {
+                let t = min(1.0, stateTime / max(0.05, stateDuration))
+                squashX = 0.92 + CGFloat(sin(t * .pi)) * 0.14
+                squashY = 1.12 - CGFloat(sin(t * .pi)) * 0.10
+            }
+            if stateTime >= stateDuration {
+                if !advancePendingTransition() {
+                    state = .sit
+                    stateTime = 0
+                    stateDuration = 2.0
+                }
+            }
+
+        case .wakeStretchToSit:
+            if stateTime >= stateDuration {
+                if !advancePendingTransition() {
+                    state = .sit
+                    stateTime = 0
+                    stateDuration = 2.6
+                    statusCaption = "Ngồi dậy tỉnh táo!"
+                }
+            }
+
+        case .sleepTap1EarTwitch:
+            if !reduceMotion {
+                earTwitchAmount = max(0.2, 1.0 - CGFloat(stateTime / max(0.1, stateDuration)))
+                squashY = 1.0 + CGFloat(sin(stateTime * 20.0)) * 0.04 * max(0, 1 - CGFloat(stateTime / max(0.1, stateDuration)))
+            }
+            if stateTime >= stateDuration {
+                state = .sleep(activeSleepPose)
+                stateTime = 0
+                stateDuration = 6.2
+            }
+
+        case .sleepTap2PawOverNose:
+            if !reduceMotion {
+                squashX = 1.03 + CGFloat(sin(stateTime * 9.0)) * 0.02
+                squashY = 0.97 - CGFloat(sin(stateTime * 9.0)) * 0.02
+            }
+            if stateTime >= stateDuration {
+                state = .sleep(activeSleepPose)
+                stateTime = 0
+                stateDuration = 6.2
+            }
+
+        case .sleepRoll:
+            if stateTime >= stateDuration {
+                if !advancePendingTransition() {
+                    enterSleepImmediate(on: lastValidPerch, forcedPose: activeSleepPose)
+                }
+            }
+
+        case .sitLook:
+            if stateTime >= stateDuration {
+                if !advancePendingTransition() {
+                    state = .sit
+                    stateTime = 0
+                    stateDuration = 2.4
+                }
+            }
+
+        case .sitToGroom:
+            if stateTime >= stateDuration {
+                if !advancePendingTransition() {
+                    state = .groom
+                    stateTime = 0
+                    stateDuration = 3.8
+                    groomPhase = 0
+                }
+            }
+
+        case .groomToSit:
+            if stateTime >= stateDuration {
+                if !advancePendingTransition() {
+                    state = .sit
+                    stateTime = 0
+                    stateDuration = 2.6
+                }
+            }
+
+        case .sitToLieDown:
+            if stateTime >= stateDuration {
+                if !advancePendingTransition() {
+                    enterSleepImmediate(on: lastValidPerch, forcedPose: activeSleepPose)
                 }
             }
 
@@ -271,27 +447,27 @@ public final class CatStateMachine: @unchecked Sendable {
             stepMove(isRun: state == .run, dt: dt, snapshot: snapshot, windows: windows)
 
         case .sit:
-            if previewMode == .auto && stateTime >= stateDuration {
-                state = .groom
-                stateTime = 0
-                stateDuration = 3.8
-                groomPhase = 0
-                sparkleSpawnTimer = 1.1
-                statusCaption = "Đang liếm lông & rửa mặt sạch sẽ"
+            if !pendingTransitions.isEmpty && stateTime >= stateDuration {
+                _ = advancePendingTransition()
+            } else if previewMode == .auto && stateTime >= stateDuration {
+                enqueue(CatPostureGraph.planTransition(from: state, toGoal: .groom))
             }
 
         case .groom:
             groomPhase += dt * 3.5
             sparkleSpawnTimer -= dt
             if sparkleSpawnTimer <= 0 {
-                spawnSparkle(at: CGPoint(x: position.x + 12 * facing, y: position.y - 25 * catSize.scale))
+                spawnSparkle(at: CGPoint(x: position.x + 14 * facing * catSize.scale, y: position.y - 26 * catSize.scale))
                 sparkleSpawnTimer = 1.55
             }
             if previewMode == .auto && stateTime >= stateDuration {
-                enterSleep(on: lastValidPerch, forcedPose: nil)
+                let targetPose = nextSleepPose
+                nextSleepPose = targetPose.next
+                enqueue(CatPostureGraph.planTransition(from: state, toGoal: .sleep(targetPose)))
             }
 
         case .sleep(let pose):
+            activeSleepPose = pose
             zSpawnTimer -= dt
             if zSpawnTimer <= 0 {
                 let driftDir: CGFloat
@@ -307,7 +483,7 @@ public final class CatStateMachine: @unchecked Sendable {
                     driftDir = facing
                 }
                 spawnZ(pose: pose, outwardDirection: driftDir)
-                zSpawnTimer = 1.15 + nextUnit() * 0.35
+                zSpawnTimer = 1.25 + nextUnit() * 0.40
             }
             if previewMode == .auto && stateTime >= stateDuration {
                 handleAutoSleepComplete(snapshot: snapshot)
@@ -320,19 +496,137 @@ public final class CatStateMachine: @unchecked Sendable {
                 heartSpawnTimer = 0.34
             }
             if stateTime >= stateDuration {
-                let restore = prePetState
-                stateTime = 0
-                if case .sleep(let pose) = restore {
-                    enterSleep(on: lastValidPerch, forcedPose: pose)
-                } else if case .jump = restore {
-                    state = .sit
-                    stateDuration = 2.6
-                } else {
-                    state = restore
-                    stateDuration = max(2.2, stateDuration)
+                if !advancePendingTransition() {
+                    let restore = prePetState
+                    stateTime = 0
+                    if CatPostureGraph.isAsleep(restore) {
+                        state = .sit
+                        stateDuration = 2.8
+                        statusCaption = "Tỉnh ngủ rồi! Ngồi ngoan vẫy đuôi"
+                    } else if case .jump = restore {
+                        state = .sit
+                        stateDuration = 2.6
+                    } else {
+                        state = restore
+                        stateDuration = max(2.2, stateDuration)
+                    }
                 }
             }
         }
+    }
+
+    private func enqueue(_ steps: [CatTransitionStep], afterArrive: AfterArriveAction? = nil) {
+        if let afterArrive {
+            self.afterArrive = afterArrive
+        }
+        pendingTransitions = steps
+        _ = advancePendingTransition()
+    }
+
+    @discardableResult
+    private func advancePendingTransition() -> Bool {
+        guard !pendingTransitions.isEmpty else { return false }
+        let next = pendingTransitions.removeFirst()
+        switch next {
+        case .wakeStretchToSit:
+            state = .wakeStretchToSit
+            stateTime = 0
+            stateDuration = reduceMotion ? 0.18 : 0.85
+            showBubble("Oáp...", lifetime: 1.25)
+            statusCaption = "Ngáp & vươn vai thức dậy..."
+        case .wakeStartleUp:
+            state = .wakeStartleUp
+            stateTime = 0
+            stateDuration = reduceMotion ? 0.10 : 0.32
+            statusCaption = "Giật mình bật dậy!"
+        case .sit:
+            state = .sit
+            stateTime = 0
+            stateDuration = pendingTransitions.isEmpty ? (previewMode == .sit ? 999 : 2.6) : 0.28
+            statusCaption = "Ngồi vẫy đuôi ngoan ngoãn"
+        case .sitLook(let faceX):
+            if let faceX {
+                facing = faceX >= position.x ? 1 : -1
+            }
+            state = .sitLook
+            stateTime = 0
+            stateDuration = reduceMotion ? 0.12 : 0.50
+            statusCaption = "Ngồi dậy ngắm đích trước khi nhảy..."
+        case .sitToGroom:
+            state = .sitToGroom
+            stateTime = 0
+            stateDuration = reduceMotion ? 0.10 : 0.30
+            statusCaption = "Giơ chân chuẩn bị liếm lông..."
+        case .groom:
+            state = .groom
+            stateTime = 0
+            stateDuration = previewMode == .groom ? 999 : 3.8
+            groomPhase = 0
+            sparkleSpawnTimer = 0.9
+            statusCaption = "Đang liếm lông & rửa mặt sạch sẽ"
+        case .groomToSit:
+            state = .groomToSit
+            stateTime = 0
+            stateDuration = reduceMotion ? 0.10 : 0.28
+            statusCaption = "Hạ chân ngồi ngay ngắn..."
+        case .sitToLieDown(let targetPose):
+            activeSleepPose = targetPose
+            state = .sitToLieDown
+            stateTime = 0
+            stateDuration = reduceMotion ? 0.12 : 0.60
+            statusCaption = "Đang nằm xuống cuộn ngủ..."
+        case .sleepRoll(let targetPose):
+            activeSleepPose = targetPose
+            state = .sleepRoll
+            stateTime = 0
+            stateDuration = reduceMotion ? 0.12 : 0.45
+            statusCaption = "Trở mình đổi dáng ngủ..."
+        case .sleep(let pose):
+            enterSleepImmediate(on: lastValidPerch, forcedPose: pose)
+        case .walk:
+            if let perch = lastValidPerch {
+                state = .walk
+                stateTime = 0
+                stateDuration = previewMode == .move ? 999 : 4.6
+                targetX = pickWalkTarget(on: perch, towardFirefly: false)
+                facing = targetX >= position.x ? 1 : -1
+                statusCaption = "Đang đi dạo lon ton"
+            } else {
+                state = .sit
+                stateTime = 0
+            }
+        case .run:
+            state = .run
+            stateTime = 0
+            stateDuration = 4.6
+        case .jump(let target, let customTargetX):
+            _ = startJumpPhysics(to: target, customTargetX: customTargetX)
+        case .petted:
+            triggerPetted()
+        }
+        return true
+    }
+
+    @discardableResult
+    private func planJump(
+        to perch: Perch,
+        afterArrive: AfterArriveAction?,
+        customTargetX: CGFloat?,
+        isEmergency: Bool
+    ) -> Bool {
+        if state == .tuckedOffscreen {
+            snap(to: perch)
+            applyArrivalAction(afterArrive, on: perch)
+            return true
+        }
+        self.afterArrive = afterArrive
+        let plan = CatPostureGraph.planTransition(
+            from: state,
+            toGoal: .jump(to: perch, customTargetX: customTargetX),
+            isEmergency: isEmergency
+        )
+        pendingTransitions = plan
+        return advancePendingTransition()
     }
 
     private func stepJump(phase: JumpPhase, dt: Double, snapshot: PerchSnapshot, windows: [WindowInfo]) {
@@ -347,8 +641,8 @@ public final class CatStateMachine: @unchecked Sendable {
             let dur = reduceMotion ? 0.08 : 0.40
             let t = min(1.0, stateTime / dur)
             if !reduceMotion {
-                squashX = 1.16 + CGFloat(sin(t * .pi * 5.0)) * 0.05
-                squashY = 0.78 - CGFloat(sin(t * .pi * 5.0)) * 0.03
+                squashX = 1.14 + CGFloat(sin(t * .pi * 4.5)) * 0.04
+                squashY = 0.84 - CGFloat(sin(t * .pi * 4.5)) * 0.03
             }
             if stateTime >= dur {
                 if reduceMotion {
@@ -359,14 +653,16 @@ public final class CatStateMachine: @unchecked Sendable {
                 stateTime = 0
                 stateDuration = traj.duration
                 spawnDust(at: position)
-                statusCaption = traj.targetPerch.kind == .windowEdge
-                    ? "Đang nhảy lên rìa \"\(traj.targetPerch.title)\"!"
-                    : "Đang bật nhảy về Dock!"
+                statusCaption = traj.targetPerch.isMenuBarSafePocket
+                    ? "Đang nhảy lên khe Menu Bar \"\(traj.targetPerch.title)\"!"
+                    : (traj.targetPerch.kind == .windowEdge
+                        ? "Đang nhảy lên rìa \"\(traj.targetPerch.title)\"!"
+                        : "Đang bật nhảy về Dock!")
             }
 
         case .launch, .apex, .descent:
             if traj.targetPerch.kind == .windowEdge,
-               let liveTarget = snapshot.windowPerches.first(where: { $0.windowID == traj.targetPerch.windowID }) {
+               let liveTarget = snapshot.windowPerches.first(where: { $0.windowID == traj.targetPerch.windowID && $0.isMenuBarSafePocket == traj.targetPerch.isMenuBarSafePocket }) {
                 let pad = padding(for: liveTarget.kind)
                 let newToX = max(liveTarget.x1 + pad, min(liveTarget.x2 - pad, liveTarget.centerX))
                 traj = JumpTrajectory(
@@ -382,8 +678,8 @@ public final class CatStateMachine: @unchecked Sendable {
             let progress = min(1.0, stateTime / max(0.05, traj.duration))
             position = traj.point(at: progress)
             rotation = traj.tangentSlopeAngle(at: progress, facing: facing)
-            squashX = 1.14
-            squashY = 0.88
+            squashX = 1.06
+            squashY = 0.94
 
             let nextPhase: JumpPhase
             if progress < 0.30 {
@@ -416,8 +712,8 @@ public final class CatStateMachine: @unchecked Sendable {
         position = CGPoint(x: landedX, y: target.y)
         displayID = target.displayID
         rotation = 0
-        squashX = reduceMotion ? 1.0 : 1.24
-        squashY = reduceMotion ? 1.0 : 0.74
+        squashX = reduceMotion ? 1.0 : 1.18
+        squashY = reduceMotion ? 1.0 : 0.80
         anchorKind = target.kind
         anchoredWindowID = target.windowID
         lastValidPerch = target
@@ -438,30 +734,28 @@ public final class CatStateMachine: @unchecked Sendable {
     private func applyArrivalAction(_ action: AfterArriveAction?, on perch: Perch?) {
         switch action {
         case .sit:
-            state = .sit
-            stateTime = 0
-            stateDuration = 3.2
-            statusCaption = "Ngồi vẫy đuôi ngoan ngoãn"
+            enqueue(CatPostureGraph.planTransition(from: state, toGoal: .sit))
         case .groom:
-            state = .groom
-            stateTime = 0
-            stateDuration = 4.2
-            groomPhase = 0
-            statusCaption = "Đang liếm lông & rửa mặt sạch sẽ"
+            enqueue(CatPostureGraph.planTransition(from: state, toGoal: .groom))
         case .walkHere:
-            if let perch {
+            if perch != nil {
                 state = .walk
                 stateTime = 0
                 stateDuration = 4.4
-                targetX = pickWalkTarget(on: perch, towardFirefly: false)
-                facing = targetX >= position.x ? 1 : -1
-                statusCaption = "Đi dạo trên rìa \"\(perch.title)\""
+                if let perch {
+                    targetX = pickWalkTarget(on: perch, towardFirefly: false)
+                    facing = targetX >= position.x ? 1 : -1
+                    statusCaption = "Đi dạo trên rìa \"\(perch.title)\""
+                }
             } else {
                 state = .sit
                 stateTime = 0
             }
         case .sleep(let forcedPose):
-            enterSleep(on: perch, forcedPose: forcedPose)
+            let pose = forcedPose ?? nextSleepPose
+            if forcedPose == nil { nextSleepPose = pose.next }
+            // Never jump straight LAND -> ASLEEP! Always go through sit -> sitToLieDown -> sleep.
+            enqueue(CatPostureGraph.planTransition(from: state, toGoal: .sleep(pose)))
         case .patrol, .none:
             if let perch, perch.kind == .dockBottom {
                 state = .walk
@@ -471,7 +765,9 @@ public final class CatStateMachine: @unchecked Sendable {
                 facing = targetX >= position.x ? 1 : -1
                 statusCaption = "Đang đi dạo lon ton trên Dock"
             } else {
-                enterSleep(on: perch, forcedPose: nil)
+                let pose = nextSleepPose
+                nextSleepPose = pose.next
+                enqueue(CatPostureGraph.planTransition(from: state, toGoal: .sleep(pose)))
             }
         }
     }
@@ -496,10 +792,10 @@ public final class CatStateMachine: @unchecked Sendable {
             if let wid = anchoredWindowID, let win = windows.first(where: { $0.id == wid }) {
                 winOffsetX = position.x - win.quartzFrame.minX
             }
-            walkPhase += dt * (isRun ? 18.0 : 11.0)
+            walkPhase += dt * (isRun ? 14.0 : 8.5)
         } else if let perch = lastValidPerch {
             if previewMode == .move && perch.kind == .dockTop {
-                walkPhase += dt * 11.0
+                walkPhase += dt * 8.5
                 targetX = pickWalkTarget(on: perch, towardFirefly: false)
             } else if previewMode == .auto && stateTime >= stateDuration {
                 patrolStepCount += 1
@@ -532,37 +828,34 @@ public final class CatStateMachine: @unchecked Sendable {
         if isBottomDock {
             if anchorKind == .dockBottom, let dp = snapshot.dockPerches.first {
                 if dp.width >= 140 && nextUnit() < 0.35 {
+                    enqueue(CatPostureGraph.planTransition(from: state, toGoal: .run))
                     launchFireflyChase(on: dp)
                 } else {
-                    state = .walk
-                    stateTime = 0
-                    stateDuration = 4.6
-                    targetX = pickWalkTarget(on: dp, towardFirefly: false)
-                    facing = targetX >= position.x ? 1 : -1
-                    statusCaption = "Thức dậy! Đi dạo trên Dock"
+                    enqueue(CatPostureGraph.planTransition(from: state, toGoal: .walk))
                 }
             } else if let dp = snapshot.dockPerches.first {
-                _ = beginJump(to: dp, afterArrive: .patrol, customTargetX: nil)
+                _ = planJump(to: dp, afterArrive: .patrol, customTargetX: nil, isEmergency: false)
             } else if let wp = chooseWindowSleepPerch(snapshot: snapshot) {
-                _ = beginJump(to: wp, afterArrive: .sleep(nil), customTargetX: nil)
+                _ = planJump(to: wp, afterArrive: .sleep(nil), customTargetX: nil, isEmergency: false)
             } else {
                 stateTime = 0
             }
         } else {
             if anchorKind == .dockTop {
                 if let wp = chooseWindowSleepPerch(snapshot: snapshot) {
-                    _ = beginJump(to: wp, afterArrive: .sleep(nil), customTargetX: nil)
+                    _ = planJump(to: wp, afterArrive: .sleep(nil), customTargetX: nil, isEmergency: false)
                 } else {
-                    enterSleep(on: lastValidPerch, forcedPose: nil)
+                    let nextPose = activeSleepPose.next
+                    enqueue(CatPostureGraph.planTransition(from: state, toGoal: .sleep(nextPose)))
                 }
             } else {
                 sleepCyclesDone += 1
                 if sleepCyclesDone % 2 == 1, let dp = snapshot.dockPerches.first {
-                    _ = beginJump(to: dp, afterArrive: .sleep(nil), customTargetX: nil)
+                    _ = planJump(to: dp, afterArrive: .sleep(nil), customTargetX: nil, isEmergency: false)
                 } else if let wp = chooseWindowSleepPerch(snapshot: snapshot) {
-                    _ = beginJump(to: wp, afterArrive: .sleep(nil), customTargetX: nil)
+                    _ = planJump(to: wp, afterArrive: .sleep(nil), customTargetX: nil, isEmergency: false)
                 } else if let dp = snapshot.dockPerches.first {
-                    _ = beginJump(to: dp, afterArrive: .sleep(nil), customTargetX: nil)
+                    _ = planJump(to: dp, afterArrive: .sleep(nil), customTargetX: nil, isEmergency: false)
                 } else {
                     stateTime = 0
                 }
@@ -575,32 +868,22 @@ public final class CatStateMachine: @unchecked Sendable {
             if anchorKind == .dockBottom && abs(position.y - dp.y) < 10 {
                 launchFireflyChase(on: dp)
             } else {
-                _ = beginJump(to: dp, afterArrive: .patrol, customTargetX: nil)
+                _ = planJump(to: dp, afterArrive: .patrol, customTargetX: nil, isEmergency: false)
             }
             return
         }
         let widest = snapshot.windowPerches.max(by: { $0.width < $1.width })
         if let widest {
             if anchoredWindowID == widest.windowID {
-                state = .walk
-                stateTime = 0
-                stateDuration = 999
-                targetX = pickWalkTarget(on: widest, towardFirefly: false)
-                facing = targetX >= position.x ? 1 : -1
-                statusCaption = "Di chuyển qua lại trên \"\(widest.title)\""
+                enqueue(CatPostureGraph.planTransition(from: state, toGoal: .walk))
             } else {
-                _ = beginJump(to: widest, afterArrive: .walkHere, customTargetX: nil)
+                _ = planJump(to: widest, afterArrive: .walkHere, customTargetX: nil, isEmergency: false)
             }
         } else if let dp = snapshot.dockPerches.first {
             if dp.kind == .dockTop && anchorKind == .dockTop {
-                state = .walk
-                stateTime = 0
-                stateDuration = 999
-                targetX = pickWalkTarget(on: dp, towardFirefly: false)
-                facing = targetX >= position.x ? 1 : -1
-                statusCaption = "Đang chạy lon ton trên Top Dock"
+                enqueue(CatPostureGraph.planTransition(from: state, toGoal: .walk))
             } else {
-                _ = beginJump(to: dp, afterArrive: dp.kind == .dockTop ? .walkHere : .patrol, customTargetX: nil)
+                _ = planJump(to: dp, afterArrive: dp.kind == .dockTop ? .walkHere : .patrol, customTargetX: nil, isEmergency: false)
             }
         }
     }
@@ -611,10 +894,10 @@ public final class CatStateMachine: @unchecked Sendable {
             afterArrive = .sleep(pose)
             return
         }
-        if let current = findContainingPerch(snapshot: snapshot) {
-            enterSleep(on: current, forcedPose: pose)
+        if findContainingPerch(snapshot: snapshot) != nil {
+            enqueue(CatPostureGraph.planTransition(from: state, toGoal: .sleep(pose)))
         } else if let dest = snapshot.dockPerches.first ?? chooseWindowSleepPerch(snapshot: snapshot) {
-            _ = beginJump(to: dest, afterArrive: .sleep(pose), customTargetX: nil)
+            _ = planJump(to: dest, afterArrive: .sleep(pose), customTargetX: nil, isEmergency: false)
         }
     }
 
@@ -623,7 +906,7 @@ public final class CatStateMachine: @unchecked Sendable {
             return true
         }
         if let dest = snapshot.dockPerches.first ?? snapshot.windowPerches.first {
-            _ = beginJump(to: dest, afterArrive: afterArrive, customTargetX: nil)
+            _ = planJump(to: dest, afterArrive: afterArrive, customTargetX: nil, isEmergency: false)
         }
         return false
     }
@@ -635,15 +918,19 @@ public final class CatStateMachine: @unchecked Sendable {
         firefly.y = perch.y - 18 * catSize.scale
         firefly.elapsed = 0
         firefly.duration = 4.6
-        state = .run
-        stateTime = 0
-        stateDuration = 4.6
+        if CatPostureGraph.isAsleep(state) {
+            enqueue(CatPostureGraph.planTransition(from: state, toGoal: .run))
+        } else {
+            state = .run
+            stateTime = 0
+            stateDuration = 4.6
+        }
         targetX = firefly.x
         facing = targetX >= position.x ? 1 : -1
         statusCaption = "Chạy đuổi đom đóm trên Dock!"
     }
 
-    private func enterSleep(on perch: Perch?, forcedPose: SleepPose?) {
+    private func enterSleepImmediate(on perch: Perch?, forcedPose: SleepPose?) {
         let pose: SleepPose
         if let forcedPose {
             pose = forcedPose
@@ -651,10 +938,11 @@ public final class CatStateMachine: @unchecked Sendable {
             pose = nextSleepPose
             nextSleepPose = nextSleepPose.next
         }
+        activeSleepPose = pose
         state = .sleep(pose)
         stateTime = 0
-        stateDuration = perch?.kind == .dockTop ? 5.2 : 6.8
-        zSpawnTimer = 0.22
+        stateDuration = perch?.kind == .dockTop ? 5.6 : 7.0
+        zSpawnTimer = 0.35
         if let perch {
             displayID = perch.displayID
             anchorKind = perch.kind
@@ -665,7 +953,9 @@ public final class CatStateMachine: @unchecked Sendable {
                 if let originX = perch.windowOriginX {
                     winOffsetX = position.x - originX
                 }
-                statusCaption = "Ngủ (\(pose.shortName)) trên \"\(perch.title)\""
+                statusCaption = perch.isMenuBarSafePocket
+                    ? "Ngủ (\(pose.shortName)) khe Menu Bar \"\(perch.title)\""
+                    : "Ngủ (\(pose.shortName)) trên \"\(perch.title)\""
             } else if perch.kind == .dockTop {
                 statusCaption = "Ngủ (\(pose.shortName)) trên Top Dock"
             } else {
@@ -675,7 +965,7 @@ public final class CatStateMachine: @unchecked Sendable {
     }
 
     @discardableResult
-    private func beginJump(to perch: Perch, afterArrive: AfterArriveAction?, customTargetX: CGFloat?) -> Bool {
+    private func startJumpPhysics(to perch: Perch, customTargetX: CGFloat?) -> Bool {
         let pad = padding(for: perch.kind)
         let destX: CGFloat
         if let customTargetX {
@@ -683,13 +973,8 @@ public final class CatStateMachine: @unchecked Sendable {
         } else {
             destX = max(perch.x1 + pad, min(perch.x2 - pad, perch.centerX))
         }
-        if state == .tuckedOffscreen {
-            snap(to: perch)
-            applyArrivalAction(afterArrive, on: perch)
-            return true
-        }
         let dist = hypot(destX - position.x, perch.y - position.y)
-        let arcHeight = max(46.0, min(140.0, dist * 0.28 + (position.y > perch.y ? 26.0 : 10.0)))
+        let arcHeight = max(48.0, min(140.0, dist * 0.26 + (position.y > perch.y ? 26.0 : 12.0)))
         let duration = max(0.42, min(0.84, 0.34 + Double(dist) / 460.0))
         jumpTrajectory = JumpTrajectory(
             from: position,
@@ -699,30 +984,45 @@ public final class CatStateMachine: @unchecked Sendable {
             targetPerch: perch
         )
         facing = destX >= position.x ? 1 : -1
-        self.afterArrive = afterArrive
         state = .jump(.anticipate)
         stateTime = 0
         stateDuration = reduceMotion ? 0.08 : 0.40
         anchorKind = perch.kind
         anchoredWindowID = nil
         displayID = perch.displayID
-        statusCaption = perch.kind == .windowEdge
-            ? "Lấy đà nhảy qua rìa \"\(perch.title)\"..."
-            : "Lấy đà nhảy về \(perch.title)..."
+        statusCaption = perch.isMenuBarSafePocket
+            ? "Lấy đà nhảy lên khe Menu Bar \"\(perch.title)\"..."
+            : (perch.kind == .windowEdge
+                ? "Lấy đà nhảy qua rìa \"\(perch.title)\"..."
+                : "Lấy đà nhảy về \(perch.title)...")
         return true
     }
 
     private func triggerStartled(reason: String, escapePerch: Perch?) {
-        if state == .startled { return }
+        if state == .startled || state == .wakeStartleUp { return }
         if case .jump = state { return }
-        state = .startled
-        stateTime = 0
-        stateDuration = 0.26
+        let wasAsleep = CatPostureGraph.isAsleep(state)
         postStartlePerch = escapePerch
         anchoredWindowID = nil
         firefly.isActive = false
+        tapCount = 0
+        tapDecayTimer = 0
         spawnAlert()
         statusCaption = reason
+        if wasAsleep, let escapePerch {
+            // Emergency wakeStartleUp (~0.32s) -> jump to escape perch!
+            afterArrive = escapePerch.kind == .dockBottom ? .patrol : .sleep(nil)
+            pendingTransitions = CatPostureGraph.planTransition(
+                from: state,
+                toGoal: .jump(to: escapePerch, customTargetX: nil),
+                isEmergency: true
+            )
+            advancePendingTransition()
+        } else {
+            state = .startled
+            stateTime = 0
+            stateDuration = 0.28
+        }
     }
 
     private func updateWindowAnchor(windows: [WindowInfo]) {
@@ -768,8 +1068,10 @@ public final class CatStateMachine: @unchecked Sendable {
         let others = winPerches.filter { $0.windowID != lastWindowID }
         let pool = others.isEmpty ? winPerches : others
         return pool.max { a, b in
-            let scoreA = min(a.width, 180) - hypot(a.centerX - position.x, a.y - position.y) * 0.14
-            let scoreB = min(b.width, 180) - hypot(b.centerX - position.x, b.y - position.y) * 0.14
+            let menuBonusA: CGFloat = a.isMenuBarSafePocket ? 35.0 : 0.0
+            let menuBonusB: CGFloat = b.isMenuBarSafePocket ? 35.0 : 0.0
+            let scoreA = min(a.width, 180) + menuBonusA - hypot(a.centerX - position.x, a.y - position.y) * 0.14
+            let scoreB = min(b.width, 180) + menuBonusB - hypot(b.centerX - position.x, b.y - position.y) * 0.14
             return scoreA < scoreB
         }
     }
@@ -809,6 +1111,20 @@ public final class CatStateMachine: @unchecked Sendable {
         earTwitchAmount = max(0, earTwitchAmount - CGFloat(dt * 3.8))
     }
 
+    private func showBubble(_ text: String, lifetime: Double = 1.65) {
+        speechBubble = SpeechBubbleState(text: text, age: 0, lifetime: lifetime)
+    }
+
+    private func updateSpeechBubble(dt: Double) {
+        guard var b = speechBubble else { return }
+        b.age += dt
+        if b.age >= b.lifetime {
+            speechBubble = nil
+        } else {
+            speechBubble = b
+        }
+    }
+
     private func updateParticles(dt: Double) {
         var idx = particles.count - 1
         while idx >= 0 {
@@ -823,7 +1139,7 @@ public final class CatStateMachine: @unchecked Sendable {
                     particles[idx].vx *= 0.92
                     particles[idx].vy *= 0.92
                 case .z:
-                    particles[idx].x += CGFloat(sin(particles[idx].age * 4.0) * 10.0 * dt)
+                    particles[idx].x += CGFloat(sin(particles[idx].age * 3.6) * 7.0 * dt)
                 case .heart:
                     particles[idx].x += CGFloat(sin(particles[idx].age * 6.0) * 14.0 * dt)
                 case .sparkle, .alert:
@@ -841,10 +1157,10 @@ public final class CatStateMachine: @unchecked Sendable {
                 ParticleItem(
                     id: allocateParticleID(),
                     kind: .dust,
-                    x: pt.x + dir * 8 + CGFloat((nextUnit() - 0.5) * 6),
+                    x: pt.x + dir * 10 + CGFloat((nextUnit() - 0.5) * 6),
                     y: pt.y - 3,
-                    vx: dir * CGFloat(18 + nextUnit() * 22),
-                    vy: -CGFloat(12 + nextUnit() * 16),
+                    vx: dir * CGFloat(18 + nextUnit() * 20),
+                    vy: -CGFloat(10 + nextUnit() * 14),
                     size: CGFloat(3.5 + nextUnit() * 2.5),
                     lifetime: 0.44 + nextUnit() * 0.16
                 )
@@ -852,22 +1168,21 @@ public final class CatStateMachine: @unchecked Sendable {
         }
     }
 
+    /// Tiny delicate pastel lowercase "z" bubble drifting diagonally off to the side — NEVER over forehead!
     private func spawnZ(pose: SleepPose, outwardDirection: CGFloat = 1.0) {
         let dir: CGFloat = outwardDirection < 0 ? -1.0 : 1.0
-        let xOffset: CGFloat = (anchorKind == .dockTop)
-            ? (10.0 * dir)
-            : ((pose == .belly ? -8 : 12) * facing)
+        let s = catSize.scale
         particles.append(
             ParticleItem(
                 id: allocateParticleID(),
                 kind: .z,
-                x: position.x + xOffset + CGFloat((nextUnit() - 0.5) * 4),
-                y: position.y - 24 * catSize.scale,
-                vx: dir * CGFloat(8 + nextUnit() * 7),
-                vy: -CGFloat(20 + nextUnit() * 8),
-                size: CGFloat(10 + nextUnit() * 4),
-                lifetime: 1.85,
-                glyph: nextUnit() < 0.45 ? "Z" : "z"
+                x: position.x + 22.0 * dir * s,
+                y: position.y - 16.0 * s,
+                vx: dir * CGFloat(10 + nextUnit() * 6),
+                vy: -CGFloat(15 + nextUnit() * 7),
+                size: CGFloat(7.0 + nextUnit() * 2.5),
+                lifetime: 1.9,
+                glyph: "z"
             )
         )
     }
@@ -877,10 +1192,10 @@ public final class CatStateMachine: @unchecked Sendable {
             ParticleItem(
                 id: allocateParticleID(),
                 kind: .heart,
-                x: position.x + CGFloat((nextUnit() - 0.5) * 20),
-                y: position.y - 28 * catSize.scale,
+                x: position.x + CGFloat((nextUnit() - 0.5) * 24),
+                y: position.y - 34 * catSize.scale,
                 vx: CGFloat((nextUnit() - 0.5) * 22),
-                vy: -CGFloat(34 + nextUnit() * 16),
+                vy: -CGFloat(32 + nextUnit() * 16),
                 size: CGFloat(8 + nextUnit() * 4),
                 lifetime: 1.15
             )
@@ -895,7 +1210,7 @@ public final class CatStateMachine: @unchecked Sendable {
                 x: pt.x,
                 y: pt.y,
                 vx: CGFloat((nextUnit() - 0.5) * 14),
-                vy: -CGFloat(18 + nextUnit() * 8),
+                vy: -CGFloat(16 + nextUnit() * 8),
                 size: CGFloat(5 + nextUnit() * 2),
                 lifetime: 0.58
             )
@@ -908,7 +1223,7 @@ public final class CatStateMachine: @unchecked Sendable {
                 id: allocateParticleID(),
                 kind: .alert,
                 x: position.x,
-                y: position.y - 44 * catSize.scale,
+                y: position.y - 42 * catSize.scale,
                 vx: 0,
                 vy: -14,
                 size: 13,
@@ -932,32 +1247,39 @@ public final class CatStateMachine: @unchecked Sendable {
     public func currentFrameIndex() -> Int {
         switch state {
         case .sleep:
-            return Int(globalTime * 3.0) % 8
+            return Int(globalTime * 1.4) % 2
+        case .sleepTap1EarTwitch, .sleepTap2PawOverNose, .sitLook, .sitToGroom, .groomToSit, .sitToLieDown, .petted, .wakeStartleUp, .startled, .tuckedOffscreen:
+            return 0
+        case .wakeStretchToSit:
+            return stateTime < (stateDuration * 0.56) ? 0 : 1
+        case .sleepRoll:
+            return stateTime < (stateDuration * 0.5) ? 0 : 1
         case .walk, .run:
             let norm = (walkPhase.truncatingRemainder(dividingBy: .pi * 2) + .pi * 2).truncatingRemainder(dividingBy: .pi * 2)
-            return Int((norm / (.pi * 2)) * 8.0) % 8
+            return Int((norm / (.pi * 2)) * 4.0) % 4
         case .sit:
-            return Int(globalTime * 2.4) % 6
+            return isBlinking ? 4 : 0
         case .groom:
-            let norm = (groomPhase.truncatingRemainder(dividingBy: .pi * 2) + .pi * 2).truncatingRemainder(dividingBy: .pi * 2)
-            return Int((norm / (.pi * 2)) * 8.0) % 8
+            return Int(globalTime * 2.2) % 2
         case .jump(let phase):
             return JumpPhase.allCases.firstIndex(of: phase) ?? 0
-        case .petted:
-            return Int(globalTime * 6.0) % 4
-        case .startled:
-            return 0
-        case .tuckedOffscreen:
-            return 0
         }
     }
 
     public func makeSnapshot() -> CatSnapshot {
-        CatSnapshot(
+        let groundY: CGFloat
+        if case .jump = state, let traj = jumpTrajectory {
+            groundY = traj.targetPerch.y
+        } else {
+            groundY = lastValidPerch?.y ?? position.y
+        }
+        return CatSnapshot(
             displayID: displayID,
             position: position,
+            groundY: groundY,
             facing: facing,
             state: state,
+            posture: CatPostureGraph.posture(for: state),
             stateTime: stateTime,
             walkPhase: walkPhase,
             groomPhase: groomPhase,
@@ -970,6 +1292,8 @@ public final class CatStateMachine: @unchecked Sendable {
             anchorKind: anchorKind,
             anchoredWindowID: anchoredWindowID,
             statusCaption: statusCaption,
+            tapCount: tapCount,
+            speechBubble: speechBubble,
             jumpTrajectory: jumpTrajectory,
             firefly: firefly,
             particles: particles

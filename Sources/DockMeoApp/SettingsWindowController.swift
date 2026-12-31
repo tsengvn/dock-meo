@@ -16,7 +16,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("DockMèo")
                         .font(.system(size: 20, weight: .bold))
-                    Text("Mèo Mochi 2D vẽ tay (Style A) · Zero-TCC · macOS 14+")
+                    Text("Mèo Mochi 2D vẽ tay (v2.0) · Zero-TCC · macOS 14+")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                     Text(coordinator.statusCaption)
@@ -72,7 +72,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("Gọi về Dock") { coordinator.returnToDock() }
-                Button("Nhảy tìm rìa Window ngủ") { coordinator.jumpToWindowSleepSpot() }
+                Button("Nhảy khe Menu Bar") { coordinator.jumpToMenuBarPocket() }
             }
         }
         .padding(20)

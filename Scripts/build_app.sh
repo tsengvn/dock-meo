@@ -9,34 +9,40 @@ APP_BUNDLE="$DIST_DIR/DockMeo.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
+SPRITES_SRC="$ROOT_DIR/Sources/DockMeoCore/Resources/Sprites"
+SPRITES_DST="$RESOURCES_DIR/Sprites"
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
 BASE_ICON_PNG="$DIST_DIR/AppIcon-1024.png"
 
-echo "Building DockMeo (release)..."
+echo "Building DockMeo v2 (release)..."
 swift build -c release
 
-BIN_PATH="$(swift build -c release --show-bin-path)/DockMeo"
+BIN_DIR="$(swift build -c release --show-bin-path)"
+BIN_PATH="$BIN_DIR/DockMeo"
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "Release binary missing at $BIN_PATH" >&2
     exit 1
 fi
 
 rm -rf "$APP_BUNDLE" "$ICONSET_DIR" "$BASE_ICON_PNG"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$ICONSET_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$SPRITES_DST" "$ICONSET_DIR"
 
-echo "Generating AppIcon.icns..."
-"$BIN_PATH" --capture-verification-suite "$DIST_DIR/.icon-tmp" >/dev/null
-cp "$DIST_DIR/.icon-tmp/06-appicon-liquid-glass.png" "$BASE_ICON_PNG"
-rm -rf "$DIST_DIR/.icon-tmp"
-
-for size in 16 32 128 256 512; do
-    double_size=$((size * 2))
-    sips -z "$size" "$size" "$BASE_ICON_PNG" --out "$ICONSET_DIR/icon_${size}x${size}.png" >/dev/null
-    sips -z "$double_size" "$double_size" "$BASE_ICON_PNG" --out "$ICONSET_DIR/icon_${size}x${size}@2x.png" >/dev/null
+echo "Copying sprite atlases and SPM resource bundles..."
+if [[ -d "$SPRITES_SRC" ]]; then
+    cp -R "$SPRITES_SRC/"* "$SPRITES_DST/"
+fi
+for bundle_path in "$BIN_DIR"/*.bundle; do
+    if [[ -d "$bundle_path" ]]; then
+        cp -R "$bundle_path" "$RESOURCES_DIR/"
+    fi
 done
 
-iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
-rm -rf "$ICONSET_DIR" "$BASE_ICON_PNG"
+for required in calico_atlas.png ginger_atlas.png tuxedo_atlas.png scottishFold_atlas.png sprites_manifest.json; do
+    if [[ ! -f "$SPRITES_DST/$required" ]]; then
+        echo "Missing required sprite resource in bundle: $SPRITES_DST/$required" >&2
+        exit 1
+    fi
+done
 
 cp "$BIN_PATH" "$MACOS_DIR/DockMeo"
 chmod +x "$MACOS_DIR/DockMeo"
@@ -63,9 +69,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>2.0.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>200</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -78,9 +84,23 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+echo "Generating AppIcon.icns from hand-painted calico sit_idle_0..."
+"$MACOS_DIR/DockMeo" --capture-verification-suite "$DIST_DIR/.icon-tmp" >/dev/null
+cp "$DIST_DIR/.icon-tmp/06-appicon-liquid-glass.png" "$BASE_ICON_PNG"
+rm -rf "$DIST_DIR/.icon-tmp"
+
+for size in 16 32 128 256 512; do
+    double_size=$((size * 2))
+    sips -z "$size" "$size" "$BASE_ICON_PNG" --out "$ICONSET_DIR/icon_${size}x${size}.png" >/dev/null
+    sips -z "$double_size" "$double_size" "$BASE_ICON_PNG" --out "$ICONSET_DIR/icon_${size}x${size}@2x.png" >/dev/null
+done
+
+iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
+rm -rf "$ICONSET_DIR" "$BASE_ICON_PNG"
+
 SIGN_ID="${CODESIGN_IDENTITY:--}"
 echo "Code signing with identity: $SIGN_ID"
 codesign --force --deep --sign "$SIGN_ID" "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
-echo "Built and verified: $APP_BUNDLE"
+echo "Built and verified: $APP_BUNDLE (2.0.0 / build 200)"

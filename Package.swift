@@ -20,6 +20,9 @@ let package = Package(
         .target(
             name: "DockMeoCore",
             path: "Sources/DockMeoCore",
+            resources: [
+                .copy("Resources/Sprites")
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("CoreGraphics"),

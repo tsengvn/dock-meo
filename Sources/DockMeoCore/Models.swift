@@ -85,9 +85,9 @@ public enum CatSize: String, CaseIterable, Codable, Identifiable, Sendable {
 
     public var hitBoxSize: CGSize {
         switch self {
-        case .small: CGSize(width: 40, height: 32)
-        case .medium: CGSize(width: 48, height: 38)
-        case .large: CGSize(width: 58, height: 46)
+        case .small: CGSize(width: 44, height: 34)
+        case .medium: CGSize(width: 52, height: 42)
+        case .large: CGSize(width: 62, height: 50)
         }
     }
 }
@@ -132,13 +132,29 @@ public enum JumpPhase: String, CaseIterable, Codable, Sendable {
     case land
 }
 
+public enum CatPosture: Equatable, Sendable {
+    case asleep(SleepPose)
+    case sitting
+    case standing
+    case airborne
+}
+
 public enum CatActivityState: Equatable, Sendable {
     case walk
     case run
     case sit
+    case sitLook
+    case sitToGroom
     case groom
+    case groomToSit
+    case sitToLieDown
+    case sleepRoll
     case jump(JumpPhase)
     case sleep(SleepPose)
+    case sleepTap1EarTwitch
+    case sleepTap2PawOverNose
+    case wakeStretchToSit
+    case wakeStartleUp
     case petted
     case startled
     case tuckedOffscreen
@@ -180,6 +196,9 @@ public struct DisplayMetrics: Equatable, Identifiable, Sendable {
     public let safeAreaTop: CGFloat
     public let quartzFrame: CGRect
     public let menuBarBottomQuartz: CGFloat
+    public let auxiliaryTopLeftQuartz: CGRect?
+    public let auxiliaryTopRightQuartz: CGRect?
+    public let notchQuartzSpan: ClosedRange<CGFloat>?
 
     public init(
         id: UInt32,
@@ -190,7 +209,10 @@ public struct DisplayMetrics: Equatable, Identifiable, Sendable {
         appKitVisibleFrame: CGRect,
         safeAreaTop: CGFloat,
         quartzFrame: CGRect,
-        menuBarBottomQuartz: CGFloat
+        menuBarBottomQuartz: CGFloat,
+        auxiliaryTopLeftQuartz: CGRect? = nil,
+        auxiliaryTopRightQuartz: CGRect? = nil,
+        notchQuartzSpan: ClosedRange<CGFloat>? = nil
     ) {
         self.id = id
         self.name = name
@@ -201,6 +223,17 @@ public struct DisplayMetrics: Equatable, Identifiable, Sendable {
         self.safeAreaTop = safeAreaTop
         self.quartzFrame = quartzFrame
         self.menuBarBottomQuartz = menuBarBottomQuartz
+        self.auxiliaryTopLeftQuartz = auxiliaryTopLeftQuartz
+        self.auxiliaryTopRightQuartz = auxiliaryTopRightQuartz
+        if let notchQuartzSpan {
+            self.notchQuartzSpan = notchQuartzSpan
+        } else if let left = auxiliaryTopLeftQuartz,
+                  let right = auxiliaryTopRightQuartz,
+                  right.minX - left.maxX > 4.0 {
+            self.notchQuartzSpan = left.maxX...right.minX
+        } else {
+            self.notchQuartzSpan = nil
+        }
     }
 }
 
@@ -292,6 +325,7 @@ public struct Perch: Equatable, Identifiable, Sendable {
     public let x1: CGFloat
     public let x2: CGFloat
     public let windowOriginX: CGFloat?
+    public let isMenuBarSafePocket: Bool
 
     public var width: CGFloat { max(0, x2 - x1) }
     public var centerX: CGFloat { (x1 + x2) * 0.5 }
@@ -304,7 +338,8 @@ public struct Perch: Equatable, Identifiable, Sendable {
         y: CGFloat,
         x1: CGFloat,
         x2: CGFloat,
-        windowOriginX: CGFloat? = nil
+        windowOriginX: CGFloat? = nil,
+        isMenuBarSafePocket: Bool = false
     ) {
         self.displayID = displayID
         self.kind = kind
@@ -314,6 +349,7 @@ public struct Perch: Equatable, Identifiable, Sendable {
         self.x1 = x1
         self.x2 = x2
         self.windowOriginX = windowOriginX
+        self.isMenuBarSafePocket = isMenuBarSafePocket
         let wid = windowID.map(String.init) ?? "none"
         self.id = "\(displayID):\(kind.rawValue):\(wid):\(Int(x1.rounded()))-\(Int(x2.rounded()))"
     }
@@ -323,6 +359,9 @@ public enum BlockedReason: String, Codable, Sendable {
     case occluded
     case narrow
     case menuBar
+    case appMenu
+    case notch
+    case statusIcon
     case dockOverlap
     case offscreen
 }
@@ -383,6 +422,18 @@ public struct PerchSnapshot: Equatable, Sendable {
         self.windowPerches = windowPerches
         self.blockedSpans = blockedSpans
         self.trafficLights = trafficLights
+    }
+}
+
+public struct SpeechBubbleState: Equatable, Sendable {
+    public let text: String
+    public var age: Double
+    public let lifetime: Double
+
+    public init(text: String, age: Double = 0, lifetime: Double = 1.65) {
+        self.text = text
+        self.age = age
+        self.lifetime = lifetime
     }
 }
 
@@ -462,8 +513,8 @@ public struct JumpTrajectory: Equatable, Sendable {
         let t = max(0, min(1, progress))
         let dy = (to.y - from.y) - arcHeight * 4.0 * (1.0 - 2.0 * t)
         let dx = abs(to.x - from.x) + 80.0
-        let raw = atan2(dy, dx) * 0.65 * facing
-        return max(-0.42, min(0.42, raw))
+        let raw = atan2(dy, dx) * 0.55 * facing
+        return max(-0.38, min(0.38, raw))
     }
 
     public init(from: CGPoint, to: CGPoint, arcHeight: CGFloat, duration: Double, targetPerch: Perch) {
@@ -478,8 +529,10 @@ public struct JumpTrajectory: Equatable, Sendable {
 public struct CatSnapshot: Equatable, Sendable {
     public let displayID: UInt32
     public let position: CGPoint
+    public let groundY: CGFloat
     public let facing: CGFloat
     public let state: CatActivityState
+    public let posture: CatPosture
     public let stateTime: Double
     public let walkPhase: Double
     public let groomPhase: Double
@@ -492,6 +545,8 @@ public struct CatSnapshot: Equatable, Sendable {
     public let anchorKind: PerchKind?
     public let anchoredWindowID: UInt32?
     public let statusCaption: String
+    public let tapCount: Int
+    public let speechBubble: SpeechBubbleState?
     public let jumpTrajectory: JumpTrajectory?
     public let firefly: FireflyState
     public let particles: [ParticleItem]
@@ -499,8 +554,10 @@ public struct CatSnapshot: Equatable, Sendable {
     public init(
         displayID: UInt32,
         position: CGPoint,
+        groundY: CGFloat? = nil,
         facing: CGFloat,
         state: CatActivityState,
+        posture: CatPosture? = nil,
         stateTime: Double,
         walkPhase: Double,
         groomPhase: Double,
@@ -513,14 +570,18 @@ public struct CatSnapshot: Equatable, Sendable {
         anchorKind: PerchKind?,
         anchoredWindowID: UInt32?,
         statusCaption: String,
+        tapCount: Int = 0,
+        speechBubble: SpeechBubbleState? = nil,
         jumpTrajectory: JumpTrajectory?,
         firefly: FireflyState,
         particles: [ParticleItem]
     ) {
         self.displayID = displayID
         self.position = position
+        self.groundY = groundY ?? position.y
         self.facing = facing
         self.state = state
+        self.posture = posture ?? CatPostureGraph.posture(for: state)
         self.stateTime = stateTime
         self.walkPhase = walkPhase
         self.groomPhase = groomPhase
@@ -533,6 +594,8 @@ public struct CatSnapshot: Equatable, Sendable {
         self.anchorKind = anchorKind
         self.anchoredWindowID = anchoredWindowID
         self.statusCaption = statusCaption
+        self.tapCount = tapCount
+        self.speechBubble = speechBubble
         self.jumpTrajectory = jumpTrajectory
         self.firefly = firefly
         self.particles = particles

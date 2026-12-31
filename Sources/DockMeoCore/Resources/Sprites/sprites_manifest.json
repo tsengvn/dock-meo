@@ -1,0 +1,255 @@
+{
+  "version": 2,
+  "cellSize": 256,
+  "columns": 8,
+  "rows": 3,
+  "baselineY": 236,
+  "centerX": 128,
+  "logicalCanvasSize": 128.0,
+  "logicalBaselineY": 118.0,
+  "logicalCenterX": 64.0,
+  "frames": {
+    "sleep_curled_0": {
+      "col": 0,
+      "row": 0,
+      "x": 0,
+      "y": 0,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.4219
+    },
+    "sleep_curled_1": {
+      "col": 1,
+      "row": 0,
+      "x": 256,
+      "y": 0,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.4297
+    },
+    "sleep_loaf_0": {
+      "col": 2,
+      "row": 0,
+      "x": 512,
+      "y": 0,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.4023
+    },
+    "sleep_belly_0": {
+      "col": 3,
+      "row": 0,
+      "x": 768,
+      "y": 0,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6406
+    },
+    "sleep_tap1_ear_twitch": {
+      "col": 4,
+      "row": 0,
+      "x": 1024,
+      "y": 0,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.4297
+    },
+    "sleep_tap2_paw_over_nose": {
+      "col": 5,
+      "row": 0,
+      "x": 1280,
+      "y": 0,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.4492
+    },
+    "wake_yawn_arch_stretch": {
+      "col": 6,
+      "row": 0,
+      "x": 1536,
+      "y": 0,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.625
+    },
+    "wake_push_up_to_sit": {
+      "col": 7,
+      "row": 0,
+      "x": 1792,
+      "y": 0,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6406
+    },
+    "sit_idle_0": {
+      "col": 0,
+      "row": 1,
+      "x": 0,
+      "y": 256,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6641
+    },
+    "sit_blink_1": {
+      "col": 1,
+      "row": 1,
+      "x": 256,
+      "y": 256,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6641
+    },
+    "sit_look_side": {
+      "col": 2,
+      "row": 1,
+      "x": 512,
+      "y": 256,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6719
+    },
+    "petted_happy_meow": {
+      "col": 3,
+      "row": 1,
+      "x": 768,
+      "y": 256,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6719
+    },
+    "sit_to_groom_raise": {
+      "col": 4,
+      "row": 1,
+      "x": 1024,
+      "y": 256,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6641
+    },
+    "groom_lick_paw": {
+      "col": 5,
+      "row": 1,
+      "x": 1280,
+      "y": 256,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6641
+    },
+    "groom_wipe_cheek": {
+      "col": 6,
+      "row": 1,
+      "x": 1536,
+      "y": 256,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6641
+    },
+    "sit_to_lie_down": {
+      "col": 7,
+      "row": 1,
+      "x": 1792,
+      "y": 256,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.5625
+    },
+    "walk_0": {
+      "col": 0,
+      "row": 2,
+      "x": 0,
+      "y": 512,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6328
+    },
+    "walk_1": {
+      "col": 1,
+      "row": 2,
+      "x": 256,
+      "y": 512,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6328
+    },
+    "walk_2": {
+      "col": 2,
+      "row": 2,
+      "x": 512,
+      "y": 512,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6289
+    },
+    "walk_3": {
+      "col": 3,
+      "row": 2,
+      "x": 768,
+      "y": 512,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6328
+    },
+    "crouch_anticipate": {
+      "col": 4,
+      "row": 2,
+      "x": 1024,
+      "y": 512,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.5781
+    },
+    "jump_launch": {
+      "col": 5,
+      "row": 2,
+      "x": 1280,
+      "y": 512,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6758
+    },
+    "jump_apex_happy": {
+      "col": 6,
+      "row": 2,
+      "x": 1536,
+      "y": 512,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.6406
+    },
+    "jump_land_squish": {
+      "col": 7,
+      "row": 2,
+      "x": 1792,
+      "y": 512,
+      "w": 256,
+      "h": 256,
+      "inkHeightAboveBaselineRatio": 0.5781
+    }
+  },
+  "breeds": {
+    "calico": {
+      "atlas": "calico_atlas.png",
+      "inkHex": "#3E2723",
+      "width": 2048,
+      "height": 768
+    },
+    "ginger": {
+      "atlas": "ginger_atlas.png",
+      "inkHex": "#4D2B16",
+      "width": 2048,
+      "height": 768
+    },
+    "tuxedo": {
+      "atlas": "tuxedo_atlas.png",
+      "inkHex": "#20212B",
+      "width": 2048,
+      "height": 768
+    },
+    "scottishFold": {
+      "atlas": "scottishFold_atlas.png",
+      "inkHex": "#282D3A",
+      "width": 2048,
+      "height": 768
+    }
+  }
+}

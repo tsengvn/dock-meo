@@ -21,34 +21,47 @@ final class CatStateMachineTests: XCTestCase {
         let sm = CatStateMachine(seed: 123, catSize: .medium)
         sm.snapToInitialPerch(snapshot: snap)
 
-        var seenPoses: [SleepPose] = []
-        for _ in 0..<2400 {
+        var seenPoses = Set<SleepPose>()
+        for _ in 0..<4500 {
             sm.step(dt: 0.04, snapshot: snap, windows: [])
-            if case .sleep(let pose) = sm.state, seenPoses.last != pose {
-                seenPoses.append(pose)
+            if case .sleep(let pose) = sm.state {
+                seenPoses.insert(pose)
             }
-            if seenPoses.count >= 3 { break }
+            if seenPoses.count == 3 { break }
         }
-        XCTAssertEqual(Array(seenPoses.prefix(3)), [.curled, .loaf, .belly])
+        XCTAssertEqual(seenPoses, Set(SleepPose.allCases))
     }
 
-    func testVerticalDockParkourAndAllJumpPhases() {
+    func testVerticalDockParkourWakesProperlyAndCoversAllJumpPhases() {
         let dock = DockState(displayID: 1, orientation: .left, quartzPillRect: CGRect(x: 16, y: 180, width: 62, height: 340), tileSize: 48, isAutoHide: false, isCollapsedOffscreen: false, estimatedSlotCount: 8)
         let win = WindowInfo(id: 7, ownerPID: 100, ownerName: "Notes", quartzFrame: CGRect(x: 420, y: 260, width: 420, height: 260), zIndex: 0)
         let snap = PerchSolver.solve(displays: [display], dockState: dock, windows: [win], catSize: .medium)
         let sm = CatStateMachine(seed: 7, catSize: .medium)
         sm.snapToInitialPerch(snapshot: snap)
         XCTAssertEqual(sm.anchorKind, .dockTop)
+        XCTAssertTrue(CatPostureGraph.isAsleep(sm.state))
 
+        var sawWakeStretch = false
+        var sawSitLook = false
+        var sawLieDown = false
         var sawPhases = Set<JumpPhase>()
+
         XCTAssertTrue(sm.jumpToWindowSleepSpot(snapshot: snap))
-        for _ in 0..<80 {
+        XCTAssertEqual(sm.state, .wakeStretchToSit)
+
+        for _ in 0..<240 {
             sm.step(dt: 0.03, snapshot: snap, windows: [win])
+            if sm.state == .wakeStretchToSit { sawWakeStretch = true }
+            if sm.state == .sitLook { sawSitLook = true }
+            if sm.state == .sitToLieDown { sawLieDown = true }
             if case .jump(let phase) = sm.state {
                 sawPhases.insert(phase)
             }
             if case .sleep = sm.state { break }
         }
+        XCTAssertTrue(sawWakeStretch)
+        XCTAssertTrue(sawSitLook)
+        XCTAssertTrue(sawLieDown)
         XCTAssertTrue(sawPhases.contains(.anticipate))
         XCTAssertTrue(sawPhases.contains(.launch))
         XCTAssertTrue(sawPhases.contains(.apex))
@@ -64,7 +77,7 @@ final class CatStateMachineTests: XCTestCase {
         let sm = CatStateMachine(seed: 42, catSize: .medium)
         sm.snapToInitialPerch(snapshot: snap1)
         _ = sm.jumpToWindowSleepSpot(snapshot: snap1)
-        for _ in 0..<90 {
+        for _ in 0..<240 {
             sm.step(dt: 0.03, snapshot: snap1, windows: [win1])
             if case .sleep = sm.state { break }
         }
@@ -75,13 +88,14 @@ final class CatStateMachineTests: XCTestCase {
         XCTAssertEqual(sm.position.x - xBefore, 60, accuracy: 0.5)
 
         let blocker = WindowInfo(id: 2, ownerPID: 101, ownerName: "Chrome", quartzFrame: CGRect(x: 460, y: 100, width: 500, height: 400), zIndex: 0)
-        let snapBlocked = PerchSolver.solve(displays: [display], dockState: dock, windows: [movedWin, blocker], catSize: .medium)
-        sm.step(dt: 0.02, snapshot: snapBlocked, windows: [movedWin, blocker])
-        XCTAssertEqual(sm.state, .startled)
+        let movedBehind = WindowInfo(id: 1, ownerPID: 100, ownerName: "Notes", quartzFrame: CGRect(x: 480, y: 260, width: 420, height: 260), zIndex: 1)
+        let snapBlocked = PerchSolver.solve(displays: [display], dockState: dock, windows: [blocker, movedBehind], catSize: .medium)
+        sm.step(dt: 0.02, snapshot: snapBlocked, windows: [blocker, movedBehind])
+        XCTAssertEqual(sm.state, .wakeStartleUp)
 
         var sawRecoveryJump = false
-        for _ in 0..<60 {
-            sm.step(dt: 0.03, snapshot: snapBlocked, windows: [movedWin, blocker])
+        for _ in 0..<160 {
+            sm.step(dt: 0.03, snapshot: snapBlocked, windows: [blocker, movedBehind])
             if case .jump = sm.state {
                 sawRecoveryJump = true
             }
@@ -105,15 +119,25 @@ final class CatStateMachineTests: XCTestCase {
         let sm = CatStateMachine()
         sm.snapToInitialPerch(snapshot: snap)
         sm.setPreviewMode(.sleepLoaf, snapshot: snap)
+        for _ in 0..<35 { sm.step(dt: 0.03, snapshot: snap, windows: []) }
         XCTAssertEqual(sm.state, .sleep(.loaf))
+
         sm.setPreviewMode(.groom, snapshot: snap)
+        XCTAssertEqual(sm.state, .wakeStretchToSit)
+        var sawSitToGroom = false
+        for _ in 0..<60 {
+            sm.step(dt: 0.03, snapshot: snap, windows: [])
+            if sm.state == .sitToGroom { sawSitToGroom = true }
+            if sm.state == .groom { break }
+        }
+        XCTAssertTrue(sawSitToGroom)
         XCTAssertEqual(sm.state, .groom)
+
         sm.setPreviewMode(.move, snapshot: snap)
-        XCTAssertEqual(sm.state, .run)
         XCTAssertTrue(sm.firefly.isActive)
 
         sm.setReduceMotion(true)
-        sm.pet()
+        sm.onTapCat()
         XCTAssertEqual(sm.state, .petted)
     }
 }

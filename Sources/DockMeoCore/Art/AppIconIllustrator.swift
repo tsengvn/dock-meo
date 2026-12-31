@@ -4,7 +4,7 @@ import Foundation
 public enum AppIconIllustrator {
     public static func renderIcon(pixelSize: Int = 1024) -> CGImage? {
         let s = CGFloat(pixelSize)
-        let colorSpace = MochiVectorGouacheBrush.makeColorSpace()
+        let colorSpace = ParticleVFXRenderer.makeColorSpace()
         guard let ctx = CGContext(
             data: nil,
             width: pixelSize,
@@ -41,12 +41,11 @@ public enum AppIconIllustrator {
         ctx.clip()
 
         let bgColors = [
-            MochiRGBA(hex: 0x30294F).cgColor,
-            MochiRGBA(hex: 0x5C3D5E).cgColor,
-            MochiRGBA(hex: 0xDF9C88).cgColor
+            MochiRGBA(hex: 0x2F2952).cgColor,
+            MochiRGBA(hex: 0x5B3E66).cgColor,
+            MochiRGBA(hex: 0xE29E89).cgColor
         ] as CFArray
-        let bgLocs: [CGFloat] = [0.0, 0.56, 1.0]
-        if let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: bgLocs) {
+        if let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 0.56, 1.0]) {
             ctx.drawLinearGradient(
                 bgGrad,
                 start: CGPoint(x: iconRect.minX, y: iconRect.minY),
@@ -55,13 +54,13 @@ public enum AppIconIllustrator {
             )
         }
 
-        let glowColors = [MochiRGBA(hex: 0xFFF2DC, alpha: 0.55).cgColor, MochiRGBA(hex: 0xFFF2DC, alpha: 0).cgColor] as CFArray
+        let glowColors = [MochiRGBA(hex: 0xFFF2DC, alpha: 0.58).cgColor, MochiRGBA(hex: 0xFFF2DC, alpha: 0).cgColor] as CFArray
         if let glow = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 1.0]) {
             ctx.drawRadialGradient(
                 glow,
-                startCenter: CGPoint(x: s * 0.5, y: s * 0.44),
-                startRadius: s * 0.05,
-                endCenter: CGPoint(x: s * 0.5, y: s * 0.44),
+                startCenter: CGPoint(x: s * 0.5, y: s * 0.46),
+                startRadius: s * 0.04,
+                endCenter: CGPoint(x: s * 0.5, y: s * 0.46),
                 endRadius: s * 0.42,
                 options: [.drawsAfterEndLocation]
             )
@@ -69,39 +68,43 @@ public enum AppIconIllustrator {
 
         // Frosted Tahoe Liquid Glass Dock shelf
         let shelfW = iconRect.width * 0.78
-        let shelfH = iconRect.height * 0.145
-        let shelfRect = CGRect(x: iconRect.midX - shelfW * 0.5, y: iconRect.maxY - shelfH - iconRect.height * 0.11, width: shelfW, height: shelfH)
+        let shelfH = iconRect.height * 0.14
+        let shelfRect = CGRect(x: iconRect.midX - shelfW * 0.5, y: iconRect.maxY - shelfH - iconRect.height * 0.105, width: shelfW, height: shelfH)
         let shelfPath = CGPath(roundedRect: shelfRect, cornerWidth: shelfH * 0.36, cornerHeight: shelfH * 0.36, transform: nil)
         ctx.saveGState()
         ctx.setFillColor(MochiRGBA(hex: 0xFFFFFF, alpha: 0.24).cgColor)
         ctx.addPath(shelfPath)
         ctx.fillPath()
-        MochiVectorGouacheBrush.strokeCalligraphy(in: ctx, path: shelfPath, color: MochiRGBA(hex: 0xFFFFFF, alpha: 0.52), width: s * 0.006)
+        ParticleVFXRenderer.strokePath(in: ctx, path: shelfPath, color: MochiRGBA(hex: 0xFFFFFF, alpha: 0.52), width: s * 0.006)
         ctx.restoreGState()
 
-        // Style A Calico Mochi Cat sitting perched cleanly on top of the glass shelf!
-        ctx.saveGState()
-        let catScale = (s / 1024.0) * 11.4
-        ctx.translateBy(x: s * 0.5, y: shelfRect.minY)
-        ctx.scaleBy(x: catScale, y: catScale)
-        MochiCatIllustrator.draw(
+        // Soft contact shadow directly on top of shelf
+        ParticleVFXRenderer.drawContactShadow(
+            in: ctx,
+            center: CGPoint(x: s * 0.5, y: shelfRect.minY + s * 0.006),
+            width: s * 0.44,
+            height: s * 0.06,
+            alpha: 0.30
+        )
+
+        // Composite the hand-painted calico sit_idle_0 PNG sprite cleanly on the shelf.
+        MochiSpriteAtlas.drawSprite(
             in: ctx,
             breed: .calico,
             clip: .sit,
             frameIndex: 0,
-            origin: .zero,
-            includeBakedFX: false
+            origin: CGPoint(x: s * 0.5, y: shelfRect.minY + s * 0.012),
+            logicalWidth: s * 0.76,
+            facing: 1.0
         )
-        ctx.restoreGState()
 
         // Tiny cozy sparkle accents
-        MochiVectorGouacheBrush.drawSparkle(in: ctx, center: CGPoint(x: s * 0.72, y: s * 0.28), radius: s * 0.032)
-        MochiVectorGouacheBrush.drawSparkle(in: ctx, center: CGPoint(x: s * 0.27, y: s * 0.33), radius: s * 0.020, color: MochiRGBA(hex: 0xFFF7D6))
+        ParticleVFXRenderer.drawSparkle(in: ctx, center: CGPoint(x: s * 0.74, y: s * 0.27), radius: s * 0.032)
+        ParticleVFXRenderer.drawSparkle(in: ctx, center: CGPoint(x: s * 0.25, y: s * 0.33), radius: s * 0.020, color: MochiRGBA(hex: 0xFFF7D6))
 
         ctx.restoreGState()
 
-        // Crisp Liquid Glass outer rim highlight
-        MochiVectorGouacheBrush.strokeCalligraphy(in: ctx, path: squircle, color: MochiRGBA(hex: 0xFFFFFF, alpha: 0.42), width: s * 0.008)
+        ParticleVFXRenderer.strokePath(in: ctx, path: squircle, color: MochiRGBA(hex: 0xFFFFFF, alpha: 0.42), width: s * 0.008)
 
         return ctx.makeImage()
     }

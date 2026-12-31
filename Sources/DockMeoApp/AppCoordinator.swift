@@ -48,7 +48,7 @@ final class AppCoordinator: ObservableObject {
     @Published var launchAtLoginError: String?
     @Published var statusCaption: String = "Đang khởi động DockMèo..."
     @Published var perchSummary: String = ""
-    let menuBarIcon: NSImage = MochiCatIllustrator.makeMenuBarTemplateImage(pointSize: 18)
+    let menuBarIcon: NSImage = MochiSpriteAtlas.makeMenuBarTemplateImage(pointSize: 18)
 
     let dockDetector = DockDetector()
     let stateMachine: CatStateMachine
@@ -157,6 +157,20 @@ final class AppCoordinator: ObservableObject {
         renderAllPanels()
     }
 
+    func jumpToMenuBarPocket() {
+        previewMode = .auto
+        _ = stateMachine.jumpToMenuBarPocket(snapshot: lastPerchSnapshot)
+        if statusCaption != stateMachine.statusCaption {
+            statusCaption = stateMachine.statusCaption
+        }
+        rescheduleTimers()
+        renderAllPanels()
+    }
+
+    func putToSleepForTapWake() {
+        previewMode = .sleepLoaf
+    }
+
     func toggleDebugOverlay() {
         showDebugOverlay.toggle()
     }
@@ -239,7 +253,7 @@ final class AppCoordinator: ObservableObject {
         return menu
     }
 
-    @objc private func handlePetMenuAction() { stateMachine.pet(); renderAllPanels() }
+    @objc private func handlePetMenuAction() { stateMachine.onTapCat(); renderAllPanels() }
     @objc private func handleReturnDockAction() { returnToDock() }
     @objc private func handleTogglePauseAction() { togglePauseHide() }
     @objc private func handleOpenSettingsAction() { openSettings() }
@@ -362,7 +376,9 @@ final class AppCoordinator: ObservableObject {
             displays: cachedDisplays,
             dockState: dockState,
             windows: lastAppWindows,
-            catSize: catSize
+            catSize: catSize,
+            rawWindows: raw,
+            frontmostAppName: DockDetector.frontmostApplicationName()
         )
         if nextSnapshot != lastPerchSnapshot {
             lastPerchSnapshot = nextSnapshot
@@ -388,8 +404,14 @@ final class AppCoordinator: ObservableObject {
                 existing.updateDisplay(display, primaryScreenHeight: lastPrimaryScreenHeight)
             } else {
                 let panel = DesktopOverlayPanel(display: display, primaryScreenHeight: lastPrimaryScreenHeight)
-                panel.overlayView.onPetCat = { [weak self] in
-                    self?.stateMachine.pet()
+                panel.overlayView.onTapCat = { [weak self] in
+                    self?.stateMachine.onTapCat()
+                    self?.statusCaption = self?.stateMachine.statusCaption ?? ""
+                    self?.rescheduleTimers()
+                    self?.renderAllPanels()
+                }
+                panel.overlayView.onStrokeCat = { [weak self] in
+                    self?.stateMachine.onStrokeCat()
                     self?.statusCaption = self?.stateMachine.statusCaption ?? ""
                     self?.rescheduleTimers()
                     self?.renderAllPanels()
@@ -410,7 +432,11 @@ final class AppCoordinator: ObservableObject {
         switch stateMachine.state {
         case .sleep: return 5
         case .sit, .groom: return 16
-        case .walk, .run, .jump, .petted, .startled: return 30
+        case .walk, .run, .jump, .petted, .startled,
+             .sleepTap1EarTwitch, .sleepTap2PawOverNose,
+             .wakeStretchToSit, .wakeStartleUp, .sitLook,
+             .sitToGroom, .groomToSit, .sitToLieDown, .sleepRoll:
+            return 30
         case .tuckedOffscreen: return 1
         }
     }

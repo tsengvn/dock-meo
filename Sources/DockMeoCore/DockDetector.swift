@@ -9,6 +9,8 @@ public struct RawScreenDescriptor: Equatable, Sendable {
     public let frame: CGRect
     public let visibleFrame: CGRect
     public let safeAreaTop: CGFloat
+    public let auxiliaryTopLeftArea: CGRect?
+    public let auxiliaryTopRightArea: CGRect?
 
     public init(
         id: UInt32,
@@ -16,7 +18,9 @@ public struct RawScreenDescriptor: Equatable, Sendable {
         backingScaleFactor: CGFloat,
         frame: CGRect,
         visibleFrame: CGRect,
-        safeAreaTop: CGFloat
+        safeAreaTop: CGFloat,
+        auxiliaryTopLeftArea: CGRect? = nil,
+        auxiliaryTopRightArea: CGRect? = nil
     ) {
         self.id = id
         self.name = name
@@ -24,6 +28,8 @@ public struct RawScreenDescriptor: Equatable, Sendable {
         self.frame = frame
         self.visibleFrame = visibleFrame
         self.safeAreaTop = safeAreaTop
+        self.auxiliaryTopLeftArea = auxiliaryTopLeftArea
+        self.auxiliaryTopRightArea = auxiliaryTopRightArea
     }
 }
 
@@ -116,9 +122,50 @@ public final class DockDetector: @unchecked Sendable {
                 backingScaleFactor: max(1.0, screen.backingScaleFactor),
                 frame: screen.frame,
                 visibleFrame: screen.visibleFrame,
-                safeAreaTop: max(0, screen.safeAreaInsets.top)
+                safeAreaTop: max(0, screen.safeAreaInsets.top),
+                auxiliaryTopLeftArea: screen.auxiliaryTopLeftArea,
+                auxiliaryTopRightArea: screen.auxiliaryTopRightArea
             )
         }
+    }
+
+    public static func frontmostApplicationName() -> String? {
+        NSWorkspace.shared.frontmostApplication?.localizedName
+    }
+
+    /// Extract layer-25 Menu Bar status item bounds while excluding own overlay and full-screen panels.
+    public static func filterStatusItemWindows(
+        from rawWindows: [RawWindowDictionary],
+        on display: DisplayMetrics,
+        ownPID: Int32 = getpid()
+    ) -> [CGRect] {
+        rawWindows.compactMap { raw in
+            guard raw.layer == 25 else { return nil }
+            guard raw.isOnscreen, raw.alpha > 0.01 else { return nil }
+            guard raw.ownerPID != ownPID else { return nil }
+            guard raw.ownerName != "DockMeo", raw.ownerName != "DockMèo" else { return nil }
+            guard raw.bounds.width > 1, raw.bounds.height > 1 else { return nil }
+            guard raw.bounds.height <= 50.0 else { return nil }
+            guard raw.bounds.width < display.quartzFrame.width * 0.9 else { return nil }
+            guard raw.bounds.minY < display.menuBarBottomQuartz + 4.0 else { return nil }
+            guard raw.bounds.intersects(display.quartzFrame) else { return nil }
+            return raw.bounds
+        }
+    }
+
+    /// Conservative left app-menu reserve width (zero-TCC estimate from frontmost app name).
+    public static func leftAppMenuReserveWidth(
+        frontmostAppName: String?,
+        display: DisplayMetrics
+    ) -> CGFloat {
+        let nameLen = max(4, (frontmostAppName ?? "Finder").count)
+        // Apple icon + bold app name + standard File/Edit/View/Window/Help spacing + generous padding.
+        let estimated = 270.0 + CGFloat(nameLen) * 9.5 + 32.0
+        if let auxL = display.auxiliaryTopLeftQuartz {
+            let maxSafe = max(180.0, auxL.maxX - display.quartzFrame.minX - 8.0)
+            return min(maxSafe, max(295.0, estimated))
+        }
+        return min(display.quartzFrame.width * 0.40, max(310.0, estimated))
     }
 
     public static func readDockPreferences() -> DockPreferencesSnapshot {
@@ -194,6 +241,9 @@ public final class DockDetector: @unchecked Sendable {
                 resolvedBottom = matchedBar.bounds.maxY
             }
 
+            let auxLeftQ = screen.auxiliaryTopLeftArea.map { converter.appKitToQuartz(rect: $0) }
+            let auxRightQ = screen.auxiliaryTopRightArea.map { converter.appKitToQuartz(rect: $0) }
+
             return DisplayMetrics(
                 id: screen.id,
                 name: screen.name,
@@ -203,7 +253,9 @@ public final class DockDetector: @unchecked Sendable {
                 appKitVisibleFrame: screen.visibleFrame,
                 safeAreaTop: screen.safeAreaTop,
                 quartzFrame: quartzFrame,
-                menuBarBottomQuartz: resolvedBottom
+                menuBarBottomQuartz: resolvedBottom,
+                auxiliaryTopLeftQuartz: auxLeftQ,
+                auxiliaryTopRightQuartz: auxRightQ
             )
         }
     }

@@ -27,14 +27,18 @@ final class PerchSolverTests: XCTestCase {
         XCTAssertEqual(snap.trafficLights[0].x2, 378)
     }
 
-    func testZOrderIndependentOcclusionSubtraction() {
-        let notes = WindowInfo(id: 1, ownerPID: 101, ownerName: "Notes", quartzFrame: CGRect(x: 560, y: 368, width: 570, height: 240), zIndex: 1)
-        let termBehind = WindowInfo(id: 2, ownerPID: 102, ownerName: "Terminal", quartzFrame: CGRect(x: 310, y: 266, width: 410, height: 230), zIndex: 5)
-        let snap = PerchSolver.solve(displays: [primary], dockState: nil, windows: [notes, termBehind], catSize: .medium)
+    func testFrontOccluderOnlyZOrderSubtraction() {
+        let termFront = WindowInfo(id: 2, ownerPID: 102, ownerName: "Terminal", quartzFrame: CGRect(x: 310, y: 266, width: 410, height: 230), zIndex: 0)
+        let notesBehind = WindowInfo(id: 1, ownerPID: 101, ownerName: "Notes", quartzFrame: CGRect(x: 560, y: 368, width: 570, height: 240), zIndex: 1)
+        let snap = PerchSolver.solve(displays: [primary], dockState: nil, windows: [termFront, notesBehind], catSize: .medium)
         let notesPerch = snap.windowPerches.first(where: { $0.windowID == 1 })
         XCTAssertNotNil(notesPerch)
         XCTAssertEqual(notesPerch!.x1, 734)
         XCTAssertEqual(notesPerch!.x2, 1114)
+        // Front window Terminal is NOT subtracted by behind window Notes!
+        let termPerch = snap.windowPerches.first(where: { $0.windowID == 2 })
+        XCTAssertEqual(termPerch?.x1, 390)
+        XCTAssertEqual(termPerch?.x2, 704)
     }
 
     func testAdjacentMaximizedWindowDoesNotBlockLeftDockTop() {
@@ -48,12 +52,13 @@ final class PerchSolverTests: XCTestCase {
             estimatedSlotCount: 16
         )
         let chrome = WindowInfo(id: 1, ownerPID: 100, ownerName: "Chrome", quartzFrame: CGRect(x: 67, y: 33, width: 1445, height: 949), zIndex: 0)
-        let snap = PerchSolver.solve(displays: [primary], dockState: dock, windows: [chrome], catSize: .medium)
+        let snap = PerchSolver.solve(displays: [primary], dockState: dock, windows: [chrome], catSize: .medium, frontmostAppName: "Chrome")
         XCTAssertEqual(snap.dockPerches.count, 1)
         XCTAssertEqual(snap.dockPerches[0].kind, .dockTop)
         XCTAssertEqual(snap.dockPerches[0].x1, 16)
         XCTAssertEqual(snap.dockPerches[0].x2, 64)
-        XCTAssertTrue(snap.windowPerches.isEmpty)
+        // On non-notched 1512 display, Menu Bar safe pocket is ALSO available right of left menus!
+        XCTAssertTrue(snap.windowPerches.allSatisfy(\.isMenuBarSafePocket))
     }
 
     func testAdjacentMaximizedWindowClampsRightDockTopInnerEdge() {
@@ -97,12 +102,14 @@ final class PerchSolverTests: XCTestCase {
             quartzFrame: CGRect(x: -476, y: -1440, width: 2560, height: 1440),
             menuBarBottomQuartz: -1410
         )
-        let blockedWin = WindowInfo(id: 1, ownerPID: 10, ownerName: "Safari", quartzFrame: CGRect(x: -200, y: -1385, width: 900, height: 600), zIndex: 0)
-        let okWin = WindowInfo(id: 2, ownerPID: 11, ownerName: "Windows App", quartzFrame: CGRect(x: -267, y: -1336, width: 1849, height: 1072), zIndex: 1)
+        let tooHighWin = WindowInfo(id: 1, ownerPID: 10, ownerName: "TopBlocked", quartzFrame: CGRect(x: -200, y: -1425, width: 900, height: 600), zIndex: 0)
+        let menuPocketWin = WindowInfo(id: 2, ownerPID: 11, ownerName: "Safari", quartzFrame: CGRect(x: -200, y: -1410, width: 1600, height: 600), zIndex: 1)
+        let normalWin = WindowInfo(id: 3, ownerPID: 12, ownerName: "Windows App", quartzFrame: CGRect(x: -267, y: -1336, width: 1849, height: 1072), zIndex: 2)
 
-        let snap = PerchSolver.solve(displays: [primary, dell], dockState: nil, windows: [blockedWin, okWin], catSize: .medium)
+        let snap = PerchSolver.solve(displays: [primary, dell], dockState: nil, windows: [tooHighWin, menuPocketWin, normalWin], catSize: .medium)
         XCTAssertFalse(snap.windowPerches.contains(where: { $0.windowID == 1 }))
-        XCTAssertTrue(snap.windowPerches.contains(where: { $0.windowID == 2 }))
+        XCTAssertTrue(snap.windowPerches.contains(where: { $0.windowID == 2 && $0.isMenuBarSafePocket }))
+        XCTAssertTrue(snap.windowPerches.contains(where: { $0.windowID == 3 && !$0.isMenuBarSafePocket }))
     }
 
     func testCatSizeScalesMinimumWidths() {

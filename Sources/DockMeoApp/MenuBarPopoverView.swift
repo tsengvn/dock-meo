@@ -57,7 +57,7 @@ struct MenuBarPopoverView: View {
                     .frame(width: 22, height: 22)
                     .foregroundStyle(.primary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("DockMèo · Style A")
+                    Text("DockMèo v2 · Mochi 2D")
                         .font(.system(size: 13.5, weight: .bold))
                     Text(coordinator.statusCaption)
                         .font(.system(size: 11.5))
@@ -155,14 +155,23 @@ struct MenuBarPopoverView: View {
                     .controlSize(.small)
 
                     Button {
-                        coordinator.jumpToWindowSleepSpot()
+                        coordinator.jumpToMenuBarPocket()
                     } label: {
-                        Text("Nhảy tìm rìa Window ngủ")
+                        Text("Nhảy khe Menu Bar")
                             .font(.system(size: 11.5, weight: .medium))
                             .frame(maxWidth: .infinity)
                     }
                     .controlSize(.small)
                 }
+
+                Button {
+                    coordinator.putToSleepForTapWake()
+                } label: {
+                    Text("Cho ngủ (tap 3 lần để đánh thức)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.small)
 
                 Toggle(isOn: $coordinator.showDebugOverlay) {
                     HStack {

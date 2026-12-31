@@ -5,7 +5,8 @@ import QuartzCore
 
 @MainActor
 final class OverlayInteractiveView: NSView {
-    var onPetCat: (() -> Void)?
+    var onTapCat: (() -> Void)?
+    var onStrokeCat: (() -> Void)?
     var onContextMenu: ((NSEvent) -> Void)?
     var currentHitRectLocal: CGRect = .zero
 
@@ -20,13 +21,13 @@ final class OverlayInteractiveView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        onPetCat?()
+        onTapCat?()
     }
 
     override func mouseDragged(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
         if currentHitRectLocal.insetBy(dx: -8, dy: -8).contains(local) {
-            onPetCat?()
+            onStrokeCat?()
         }
     }
 
@@ -44,11 +45,11 @@ final class DesktopOverlayPanel: NSPanel {
     let debugHeadroomLayer: CAShapeLayer
     let debugBlockedLayer: CAShapeLayer
     let debugTrafficLayer: CAShapeLayer
-    let trajectoryLayer: CAShapeLayer
-    let landingCueLayer: CAShapeLayer
     let fireflyHaloLayer: CAShapeLayer
     let fireflyCoreLayer: CAShapeLayer
+    let groundShadowLayer: CALayer
     let catLayer: CALayer
+    let speechBubbleLayer: CALayer
 
     private var particleLayers: [UInt64: CALayer] = [:]
     private var displayMetrics: DisplayMetrics
@@ -56,6 +57,8 @@ final class DesktopOverlayPanel: NSPanel {
     private var lastDebugPerchSnapshot: PerchSnapshot?
     private var lastDebugVisible: Bool?
     private var lastSpriteKey: String?
+    private var lastBubbleText: String?
+    private var lastRenderSignature: String?
 
     init(display: DisplayMetrics, primaryScreenHeight: CGFloat) {
         self.displayID = display.id
@@ -68,11 +71,11 @@ final class DesktopOverlayPanel: NSPanel {
         self.debugHeadroomLayer = CAShapeLayer()
         self.debugBlockedLayer = CAShapeLayer()
         self.debugTrafficLayer = CAShapeLayer()
-        self.trajectoryLayer = CAShapeLayer()
-        self.landingCueLayer = CAShapeLayer()
         self.fireflyHaloLayer = CAShapeLayer()
         self.fireflyCoreLayer = CAShapeLayer()
+        self.groundShadowLayer = CALayer()
         self.catLayer = CALayer()
+        self.speechBubbleLayer = CALayer()
 
         super.init(
             contentRect: display.appKitFrame,
@@ -86,7 +89,8 @@ final class DesktopOverlayPanel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
-        level = .statusBar
+        // Layer 26 (statusBar + 1): floats cleanly above macOS Menu Bar strip while staying 100% click-through outside cat hit-box.
+        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         ignoresMouseEvents = true
         isMovable = false
         isReleasedWhenClosed = false
@@ -122,32 +126,25 @@ final class DesktopOverlayPanel: NSPanel {
         debugGreenLayer.lineWidth = 3.0
         debugGreenLayer.lineCap = .round
 
-        trajectoryLayer.strokeColor = NSColor(srgbRed: 1.0, green: 0.94, blue: 0.84, alpha: 0.70).cgColor
-        trajectoryLayer.fillColor = nil
-        trajectoryLayer.lineWidth = 2.0
-        trajectoryLayer.lineDashPattern = [4, 5]
-
-        landingCueLayer.fillColor = NSColor(srgbRed: 0.99, green: 0.88, blue: 0.28, alpha: 0.22).cgColor
-        landingCueLayer.strokeColor = NSColor(srgbRed: 0.99, green: 0.88, blue: 0.28, alpha: 0.88).cgColor
-        landingCueLayer.lineWidth = 1.6
-
         fireflyHaloLayer.fillColor = NSColor(srgbRed: 0.99, green: 0.88, blue: 0.28, alpha: 0.35).cgColor
         fireflyHaloLayer.isHidden = true
         fireflyCoreLayer.fillColor = NSColor(srgbRed: 1.0, green: 0.99, blue: 0.92, alpha: 1.0).cgColor
         fireflyCoreLayer.isHidden = true
 
+        groundShadowLayer.isHidden = true
         catLayer.contentsGravity = .resizeAspect
         catLayer.isHidden = true
+        speechBubbleLayer.isHidden = true
 
         rootLayer.addSublayer(debugHeadroomLayer)
         rootLayer.addSublayer(debugBlockedLayer)
         rootLayer.addSublayer(debugTrafficLayer)
         rootLayer.addSublayer(debugGreenLayer)
-        rootLayer.addSublayer(trajectoryLayer)
-        rootLayer.addSublayer(landingCueLayer)
         rootLayer.addSublayer(fireflyHaloLayer)
         rootLayer.addSublayer(fireflyCoreLayer)
+        rootLayer.addSublayer(groundShadowLayer)
         rootLayer.addSublayer(catLayer)
+        rootLayer.addSublayer(speechBubbleLayer)
     }
 
     func updateDisplay(_ display: DisplayMetrics, primaryScreenHeight: CGFloat) {
@@ -166,11 +163,13 @@ final class DesktopOverlayPanel: NSPanel {
         let converter = CoordinateConverter(primaryScreenHeight: primaryScreenHeight)
         let local = converter.quartzToDisplayLocal(point: position, in: displayMetrics)
         let box = size.hitBoxSize
+        let headroom = max(12.0, position.y - displayMetrics.quartzFrame.minY - 1.0)
+        let effectiveH = min(box.height, headroom)
         let localRect = CGRect(
             x: local.x - box.width * 0.5,
             y: local.y,
             width: box.width,
-            height: box.height
+            height: effectiveH
         )
         overlayView.currentHitRectLocal = localRect
         return localRect.offsetBy(dx: displayMetrics.appKitFrame.minX, dy: displayMetrics.appKitFrame.minY)
@@ -185,6 +184,16 @@ final class DesktopOverlayPanel: NSPanel {
         isHiddenByUser: Bool,
         reduceMotion: Bool
     ) {
+        let clip = MochiClipKind.clip(for: catSnapshot.state)
+        let bubbleSig = catSnapshot.speechBubble.map { "\($0.text):\(Int(($0.age * 20).rounded()))" } ?? ""
+        let particleSig = catSnapshot.particles.map { "\($0.id):\(Int(($0.x * 2).rounded())):\(Int(($0.y * 2).rounded())):\(Int(($0.age * 20).rounded()))" }.joined(separator: ",")
+        let debugSig = showDebug ? "\(perchSnapshot.allPerches.count):\(perchSnapshot.blockedSpans.count):\(perchSnapshot.trafficLights.count)" : "0"
+        let renderSig = "\(isHiddenByUser)|\(breed.rawValue)|\(size.rawValue)|\(clip.rawValue)|\(catSnapshot.frameIndex)|\(Int((catSnapshot.position.x * 4).rounded()))|\(Int((catSnapshot.position.y * 4).rounded()))|\(Int((catSnapshot.groundY * 4).rounded()))|\(Int(catSnapshot.facing))|\(Int((catSnapshot.squashX * 100).rounded()))|\(Int((catSnapshot.squashY * 100).rounded()))|\(Int((catSnapshot.rotation * 100).rounded()))|\(catSnapshot.firefly.isActive ? Int((catSnapshot.firefly.phase * 10).rounded()) : -1)|\(bubbleSig)|\(particleSig)|\(debugSig)|\(reduceMotion)"
+        if renderSig == lastRenderSignature && lastDebugVisible == (showDebug && !isHiddenByUser) && lastDebugPerchSnapshot == perchSnapshot {
+            return
+        }
+        lastRenderSignature = renderSig
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -196,33 +205,13 @@ final class DesktopOverlayPanel: NSPanel {
 
         guard !isHiddenByUser, catSnapshot.displayID == displayID, catSnapshot.state != .tuckedOffscreen else {
             catLayer.isHidden = true
-            trajectoryLayer.isHidden = true
-            landingCueLayer.isHidden = true
+            groundShadowLayer.isHidden = true
+            speechBubbleLayer.isHidden = true
             fireflyHaloLayer.isHidden = true
             fireflyCoreLayer.isHidden = true
             overlayView.currentHitRectLocal = .zero
             clearUnusedParticles(keep: [])
             return
-        }
-
-        // Trajectory cue
-        if let traj = catSnapshot.jumpTrajectory, case .jump(let phase) = catSnapshot.state, phase != .land, !reduceMotion {
-            let arcPath = CGMutablePath()
-            for i in 0...20 {
-                let t = Double(i) / 20.0
-                let pt = converter.quartzToDisplayLocal(point: traj.point(at: t), in: displayMetrics)
-                let adjusted = CGPoint(x: pt.x, y: pt.y + 10)
-                if i == 0 { arcPath.move(to: adjusted) } else { arcPath.addLine(to: adjusted) }
-            }
-            trajectoryLayer.path = arcPath
-            trajectoryLayer.isHidden = false
-
-            let dest = converter.quartzToDisplayLocal(point: traj.to, in: displayMetrics)
-            landingCueLayer.path = CGPath(ellipseIn: CGRect(x: dest.x - 11, y: dest.y - 3.8, width: 22, height: 7.6), transform: nil)
-            landingCueLayer.isHidden = false
-        } else {
-            trajectoryLayer.isHidden = true
-            landingCueLayer.isHidden = true
         }
 
         // Firefly
@@ -240,8 +229,7 @@ final class DesktopOverlayPanel: NSPanel {
         }
 
         // Cat sprite
-        let clip = MochiClipKind.clip(for: catSnapshot.state)
-        let spriteKey = "\(breed.rawValue):\(size.rawValue):\(Int(scale)):\(clip.rawValue):\(catSnapshot.frameIndex)"
+        let spriteKey = "\(breed.rawValue):\(clip.rawValue):\(catSnapshot.frameIndex)"
         if spriteKey != lastSpriteKey {
             lastSpriteKey = spriteKey
             catLayer.contents = MochiSpriteAtlas.shared.image(
@@ -253,12 +241,51 @@ final class DesktopOverlayPanel: NSPanel {
             )
             catLayer.contentsScale = scale
         }
-        let localPos = converter.quartzToDisplayLocal(point: catSnapshot.position, in: displayMetrics)
-        let spriteSize = MochiSpriteAtlas.logicalSpriteSize(for: size)
-        let baselineFromBottom = MochiSpriteAtlas.logicalBaselineFromBottom(for: size)
-        let anchorY = baselineFromBottom / spriteSize.height
 
-        catLayer.bounds = CGRect(origin: .zero, size: spriteSize)
+        let localPos = converter.quartzToDisplayLocal(point: catSnapshot.position, in: displayMetrics)
+        let baseSpriteSize = MochiSpriteAtlas.logicalSpriteSize(for: size)
+        let inkRatio = MochiSpriteAtlas.shared.inkHeightAboveBaselineRatio(
+            breed: breed,
+            frameName: clip.frameName(at: catSnapshot.frameIndex)
+        )
+        let unscaledVisualHeight = baseSpriteSize.height * inkRatio
+
+        // Frame-ink-aware top-bezel dynamic scale clamp (1.0x plump sleep poses in 33pt Menu Bar pocket!).
+        let availableHeadroom = max(8.0, catSnapshot.position.y - displayMetrics.quartzFrame.minY - 1.0)
+        let topClampScale = MochiSpriteAtlas.topBezelClampedScale(
+            breed: breed,
+            size: size,
+            clip: clip,
+            frameIndex: catSnapshot.frameIndex,
+            availableHeadroom: availableHeadroom
+        )
+
+        let effectiveSpriteSize = CGSize(
+            width: baseSpriteSize.width * topClampScale,
+            height: baseSpriteSize.height * topClampScale
+        )
+        let baselineFromBottom = MochiSpriteAtlas.logicalBaselineFromBottom(for: size) * topClampScale
+        let anchorY = baselineFromBottom / max(1.0, effectiveSpriteSize.height)
+
+        // Dynamic soft oval contact shadow pinned to groundY (shrinks & fades while airborne).
+        let airHeight = max(0, catSnapshot.groundY - catSnapshot.position.y)
+        let shadowFactor = max(0.28, 1.0 - airHeight / 140.0)
+        let shadowW = (clip == .sleepBelly ? 44.0 : 38.0) * size.scale * topClampScale * shadowFactor
+        let shadowH = 7.5 * size.scale * topClampScale * shadowFactor
+        let shadowPos = converter.quartzToDisplayLocal(
+            point: CGPoint(x: catSnapshot.position.x, y: catSnapshot.groundY),
+            in: displayMetrics
+        )
+        groundShadowLayer.bounds = CGRect(x: 0, y: 0, width: shadowW + 8, height: shadowH + 6)
+        groundShadowLayer.position = shadowPos
+        groundShadowLayer.contentsScale = scale
+        if groundShadowLayer.contents == nil {
+            groundShadowLayer.contents = makeContactShadowImage(width: 96, height: 24)
+        }
+        groundShadowLayer.opacity = Float(0.36 * shadowFactor)
+        groundShadowLayer.isHidden = false
+
+        catLayer.bounds = CGRect(origin: .zero, size: effectiveSpriteSize)
         catLayer.anchorPoint = CGPoint(x: 0.5, y: anchorY)
         catLayer.position = localPos
         catLayer.isHidden = false
@@ -272,21 +299,51 @@ final class DesktopOverlayPanel: NSPanel {
         transform = CATransform3DScale(transform, sx, sy, 1.0)
         catLayer.transform = transform
 
-        // Hit-box strictly around cat body above baselineY
+        // Hit-box strictly around cat body above baselineY, clamped within top bezel.
         let box = size.hitBoxSize
+        let effBoxW = box.width * topClampScale
+        let effBoxH = min(box.height * topClampScale, max(14.0, availableHeadroom - 1.0))
         overlayView.currentHitRectLocal = CGRect(
-            x: localPos.x - box.width * 0.5,
+            x: localPos.x - effBoxW * 0.5,
             y: localPos.y,
-            width: box.width,
-            height: box.height
+            width: effBoxW,
+            height: effBoxH
         )
 
-        // Particles
+        // Speech bubble ("ưm...", "5p nữa...", "Oáp...")
+        if let bubble = catSnapshot.speechBubble {
+            if lastBubbleText != bubble.text {
+                lastBubbleText = bubble.text
+                speechBubbleLayer.contents = makeSpeechBubbleImage(text: bubble.text, scale: scale)
+                let bSize = speechBubbleLayer.contents.map { CGSize(width: CGFloat(($0 as! CGImage).width) / scale, height: CGFloat(($0 as! CGImage).height) / scale) } ?? CGSize(width: 68, height: 28)
+                speechBubbleLayer.bounds = CGRect(origin: .zero, size: bSize)
+                speechBubbleLayer.contentsScale = scale
+            }
+            let alpha = Float(max(0, min(1, (bubble.lifetime - bubble.age) / 0.35)))
+            let bubbleYOffset = unscaledVisualHeight * topClampScale + 14.0
+            let qBubbleY = catSnapshot.position.y - bubbleYOffset
+            let useSidePlacement = qBubbleY < displayMetrics.quartzFrame.minY + 14.0
+            let bPoint = useSidePlacement
+                ? CGPoint(
+                    x: catSnapshot.position.x + (effBoxW * 0.65 + 26.0) * (catSnapshot.position.x > displayMetrics.quartzFrame.midX ? -1 : 1),
+                    y: max(displayMetrics.quartzFrame.minY + 14.0, catSnapshot.position.y - 14.0)
+                )
+                : CGPoint(x: catSnapshot.position.x, y: qBubbleY)
+            speechBubbleLayer.position = converter.quartzToDisplayLocal(point: bPoint, in: displayMetrics)
+            speechBubbleLayer.opacity = alpha
+            speechBubbleLayer.isHidden = false
+        } else {
+            speechBubbleLayer.isHidden = true
+            lastBubbleText = nil
+        }
+
+        // Particles (clamped clear of top screen bezel)
         var keepIDs = Set<UInt64>()
         for particle in catSnapshot.particles {
             keepIDs.insert(particle.id)
             let layer = particleLayers[particle.id] ?? makeParticleLayer(for: particle)
-            let pLocal = converter.quartzToDisplayLocal(point: CGPoint(x: particle.x, y: particle.y), in: displayMetrics)
+            let clampedY = max(displayMetrics.quartzFrame.minY + 6.0, particle.y)
+            let pLocal = converter.quartzToDisplayLocal(point: CGPoint(x: particle.x, y: clampedY), in: displayMetrics)
             let progress = particle.age / max(0.01, particle.lifetime)
             let alpha = Float(max(0, min(1, 1.0 - progress)))
             layer.position = pLocal
@@ -299,8 +356,52 @@ final class DesktopOverlayPanel: NSPanel {
         clearUnusedParticles(keep: keepIDs)
     }
 
+    private func makeContactShadowImage(width: Int, height: Int) -> CGImage? {
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: ParticleVFXRenderer.makeColorSpace(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ParticleVFXRenderer.drawContactShadow(
+            in: ctx,
+            center: CGPoint(x: CGFloat(width) * 0.5, y: CGFloat(height) * 0.5),
+            width: CGFloat(width) * 0.92,
+            height: CGFloat(height) * 0.85,
+            alpha: 0.52
+        )
+        return ctx.makeImage()
+    }
+
+    private func makeSpeechBubbleImage(text: String, scale: CGFloat) -> CGImage? {
+        let logicalW: CGFloat = max(68, CGFloat(text.count) * 9.0 + 30.0)
+        let logicalH: CGFloat = 34
+        let pxW = Int((logicalW * scale).rounded())
+        let pxH = Int((logicalH * scale).rounded())
+        guard pxW > 0, pxH > 0,
+              let ctx = CGContext(
+                data: nil,
+                width: pxW,
+                height: pxH,
+                bitsPerComponent: 8,
+                bytesPerRow: pxW * 4,
+                space: ParticleVFXRenderer.makeColorSpace(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(pxH))
+        ctx.scaleBy(x: scale, y: -scale)
+        ParticleVFXRenderer.drawSpeechBubble(in: ctx, text: text, center: CGPoint(x: logicalW * 0.5, y: logicalH * 0.5), scale: 1.0)
+        return ctx.makeImage()
+    }
+
     private func makeParticleLayer(for item: ParticleItem) -> CALayer {
-        let size = max(12, item.size * 2.4)
+        let size = max(14, item.size * 2.8)
         let layer = CALayer()
         layer.bounds = CGRect(x: 0, y: 0, width: size, height: size)
         layer.contentsScale = displayMetrics.backingScaleFactor
@@ -312,7 +413,7 @@ final class DesktopOverlayPanel: NSPanel {
             height: px,
             bitsPerComponent: 8,
             bytesPerRow: px * 4,
-            space: MochiVectorGouacheBrush.makeColorSpace(),
+            space: ParticleVFXRenderer.makeColorSpace(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) {
             ctx.translateBy(x: 0, y: CGFloat(px))
@@ -320,15 +421,15 @@ final class DesktopOverlayPanel: NSPanel {
             let c = CGPoint(x: size * 0.5, y: size * 0.5)
             switch item.kind {
             case .z:
-                MochiVectorGouacheBrush.drawLetterZ(in: ctx, origin: c, size: item.size, alpha: 1.0)
+                ParticleVFXRenderer.drawPastelZ(in: ctx, center: c, size: item.size, alpha: 1.0)
             case .heart:
-                MochiVectorGouacheBrush.drawHeart(in: ctx, center: c, size: item.size, alpha: 1.0)
+                ParticleVFXRenderer.drawHeart(in: ctx, center: c, size: item.size, alpha: 1.0)
             case .sparkle:
-                MochiVectorGouacheBrush.drawSparkle(in: ctx, center: c, radius: item.size)
+                ParticleVFXRenderer.drawSparkle(in: ctx, center: c, radius: item.size)
             case .dust:
-                MochiVectorGouacheBrush.drawDustPuff(in: ctx, center: CGPoint(x: c.x, y: c.y + item.size * 0.35), size: item.size * 1.4, flipX: 1)
+                ParticleVFXRenderer.drawDustPuff(in: ctx, center: CGPoint(x: c.x, y: c.y + item.size * 0.3), size: item.size * 1.4, alpha: 0.9)
             case .alert:
-                MochiVectorGouacheBrush.drawAlertPill(in: ctx, center: c, scale: 0.95)
+                ParticleVFXRenderer.drawAlertPill(in: ctx, center: c, scale: 0.9)
             }
             layer.contents = ctx.makeImage()
         }
@@ -370,8 +471,9 @@ final class DesktopOverlayPanel: NSPanel {
             greenPath.move(to: p1)
             greenPath.addLine(to: p2)
             if p.kind != .dockBottom {
+                let h = p.isMenuBarSafePocket ? min(30, catHeight * 0.78) : catHeight * 0.78
                 headroomPath.addRoundedRect(
-                    in: CGRect(x: p1.x, y: p1.y, width: max(0, p2.x - p1.x), height: catHeight * 0.78),
+                    in: CGRect(x: p1.x, y: p1.y, width: max(0, p2.x - p1.x), height: h),
                     cornerWidth: 4,
                     cornerHeight: 4
                 )
